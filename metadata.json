@@ -1,0 +1,6 @@
+{
+  "name": "Meridian CV — Multi-Agent Resume Builder & ATS",
+  "description": "Multi-AI-agent resume builder, real-time ATS keyword inspector, bullet impact refiner, and cover letter studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
