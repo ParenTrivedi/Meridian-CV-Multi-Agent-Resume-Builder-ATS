@@ -4,10 +4,14 @@ import {
   DeterministicATSReport,
   HygieneCheckItem,
   JDStrategyResult,
+  JobCategoryScore,
   JobListing,
   JobMatchEvaluation,
+  JobRequirementEvidence,
   KeywordMatchItem,
   ResumeDocument,
+  RewriteProposal,
+  VersionDiffEntry,
 } from '../types/resume';
 
 const KNOWN_SKILLS_LEXICON = [
@@ -87,6 +91,44 @@ const KNOWN_SKILLS_LEXICON = [
   'Stripe',
   'WebSocket',
 ];
+
+const TOOL_TOKENS = new Set([
+  'docker',
+  'kubernetes',
+  'terraform',
+  'aws',
+  'gcp',
+  'azure',
+  'ci/cd',
+  'github actions',
+  'opentelemetry',
+  'datadog',
+  'playwright',
+  'vitest',
+  'jest',
+  'postgresql',
+  'mysql',
+  'mongodb',
+  'redis',
+  'elasticsearch',
+  'dynamodb',
+  'kafka',
+  'rabbitmq',
+  'graphql',
+  'rest apis',
+  'grpc',
+  'websockets',
+  'websocket',
+  'stripe',
+  'figma',
+  'amplitude',
+  'next.js',
+  'nestjs',
+  'fastapi',
+  'django',
+  'spring boot',
+  'sap',
+]);
 
 const STRONG_ACTION_VERBS = new Set([
   // English (Harvard & r/EngineeringResumes)
@@ -175,6 +217,48 @@ const STRONG_ACTION_VERBS = new Set([
   'reduje',
   'refactoricé',
   'refactorice',
+  // French equivalents
+  'conçu',
+  'concu',
+  'développé',
+  'developpe',
+  'déployé',
+  'deploye',
+  'optimisé',
+  'optimise',
+  'réduit',
+  'reduit',
+  'dirigé',
+  'dirige',
+  'automatisé',
+  'automatise',
+  'migré',
+  'architecturé',
+  'architecture',
+  'livré',
+  'livre',
+  // German equivalents
+  'entwickelt',
+  'architektiert',
+  'optimiert',
+  'reduziert',
+  'automatisiert',
+  'migriert',
+  'geleitet',
+  'skaliert',
+  'implementiert',
+  'aufgebaut',
+  // Portuguese equivalents
+  'arquitetei',
+  'desenvolvi',
+  'implementei',
+  'otimizei',
+  'reduzi',
+  'liderei',
+  'automatizei',
+  'migrei',
+  'escalei',
+  'construí',
 ]);
 
 const WEAK_OR_SUPERFLUOUS_TERMS = [
@@ -272,6 +356,14 @@ export function resumeToPlainText(resume: ResumeDocument): string {
     parts.push(sk.category, ...sk.items);
   }
   parts.push(...resume.certifications);
+  if (resume.academicExtras) {
+    parts.push(
+      resume.academicExtras.researchInterests,
+      ...resume.academicExtras.publications,
+      ...resume.academicExtras.teachingExperience,
+      ...resume.academicExtras.grantsAwards,
+    );
+  }
 
   return parts.filter(Boolean).join('\n');
 }
@@ -298,13 +390,11 @@ export function extractJobKeywords(
   }
 
   if (jdText.trim()) {
-    // Lexicon pass (captures canonical technical & product terms regardless of Agent 1 run)
     for (const known of KNOWN_SKILLS_LEXICON) {
       const count = countTermOccurrences(jdText, known);
       if (count > 0) {
         const key = known.toLowerCase();
         if (!seen.has(key)) {
-          // Determine tier: if appears near "preferred" or "nice to have" only, mark preferred; else core if count >= 1
           const lowerJd = jdText.toLowerCase();
           const prefIndex = lowerJd.indexOf('preferred');
           const firstMatchIdx = lowerJd.indexOf(key);
@@ -314,7 +404,6 @@ export function extractJobKeywords(
       }
     }
 
-    // Frequency pass for uppercase acronyms or repeated domain nouns when lexicon hits < 6
     if (seen.size < 6) {
       const tokens = jdText.match(/\b[A-Za-z][A-Za-z0-9+#.-]{2,20}\b/g) ?? [];
       const freq = new Map<string, { raw: string; count: number }>();
@@ -368,7 +457,6 @@ export function evaluateResumeATS(resume: ResumeDocument): DeterministicATSRepor
     };
   });
 
-  // Keyword Score (core weighted 1.5x, preferred 1x)
   let keywordScore = 0;
   if (keywords.length > 0) {
     let totalWeight = 0;
@@ -380,12 +468,10 @@ export function evaluateResumeATS(resume: ResumeDocument): DeterministicATSRepor
     }
     keywordScore = Math.round((matchedWeight / totalWeight) * 100);
   } else {
-    // No JD entered yet — score based on presence of skills in resume
     const skillCount = resume.skills.reduce((acc, g) => acc + g.items.length, 0);
     keywordScore = Math.min(100, skillCount * 8);
   }
 
-  // Impact & Quantification Score
   const allBullets = [
     ...resume.experience.flatMap((e) => e.bullets),
     ...resume.projects.flatMap((p) => p.highlights),
@@ -402,7 +488,6 @@ export function evaluateResumeATS(resume: ResumeDocument): DeterministicATSRepor
   const impactScore =
     allBullets.length === 0 ? 0 : Math.min(100, Math.round(quantificationRate * 0.65 + verbRate * 0.35));
 
-  // Completeness Score
   const hasName = resume.contact.fullName.trim().length > 1;
   const hasEmail = /\S+@\S+\.\S+/.test(resume.contact.email);
   const hasPhoneOrLink =
@@ -419,7 +504,6 @@ export function evaluateResumeATS(resume: ResumeDocument): DeterministicATSRepor
     (completenessPoints.filter(Boolean).length / completenessPoints.length) * 100,
   );
 
-  // Formatting & Readability Score
   const words = fullText.trim().split(/\s+/).filter(Boolean);
   const wordCount = words.length;
   let lengthScore = 100;
@@ -606,6 +690,58 @@ export function applyRewriteProposal(resume: ResumeDocument, proposalId: string)
   };
 }
 
+function findEvidenceSnippet(
+  resume: ResumeDocument,
+  term: string,
+): { matched: boolean; snippet?: string; location?: string } {
+  for (const exp of resume.experience) {
+    for (const bullet of exp.bullets) {
+      if (countTermOccurrences(bullet, term) > 0) {
+        return {
+          matched: true,
+          snippet: bullet.length > 120 ? `${bullet.slice(0, 117)}...` : bullet,
+          location: `${exp.role || 'Role'} @ ${exp.company || 'Company'}`,
+        };
+      }
+    }
+    if ((exp.technologies ?? []).some((t) => countTermOccurrences(t, term) > 0)) {
+      return {
+        matched: true,
+        snippet: `Technologies: ${(exp.technologies ?? []).join(', ')}`,
+        location: `${exp.company || 'Experience'} Tech Stack`,
+      };
+    }
+  }
+  for (const proj of resume.projects) {
+    for (const h of proj.highlights) {
+      if (countTermOccurrences(h, term) > 0) {
+        return {
+          matched: true,
+          snippet: h.length > 120 ? `${h.slice(0, 117)}...` : h,
+          location: `Project: ${proj.name}`,
+        };
+      }
+    }
+  }
+  if (resume.summary && countTermOccurrences(resume.summary, term) > 0) {
+    return {
+      matched: true,
+      snippet: resume.summary.length > 120 ? `${resume.summary.slice(0, 117)}...` : resume.summary,
+      location: 'Summary',
+    };
+  }
+  for (const sk of resume.skills) {
+    if (sk.items.some((i) => countTermOccurrences(i, term) > 0)) {
+      return {
+        matched: true,
+        snippet: `${sk.category}: ${sk.items.join(', ')}`,
+        location: 'Skills',
+      };
+    }
+  }
+  return { matched: false };
+}
+
 export function evaluateResumeAgainstJob(
   resume: ResumeDocument,
   job: JobListing,
@@ -627,33 +763,73 @@ export function evaluateResumeAgainstJob(
   const matchedSkills: string[] = [];
   const missingCoreSkills: string[] = [];
   const missingPreferredSkills: string[] = [];
+  const evidenceSnippets: JobRequirementEvidence[] = [];
 
   let totalWeight = 0;
   let matchedWeight = 0;
 
   for (const term of coreList) {
     totalWeight += 1.5;
-    if (countTermOccurrences(fullText, term) > 0) {
+    const ev = findEvidenceSnippet(resume, term);
+    const isTool = TOOL_TOKENS.has(term.toLowerCase());
+    if (ev.matched || countTermOccurrences(fullText, term) > 0) {
       matchedWeight += 1.5;
       matchedSkills.push(term);
+      evidenceSnippets.push({
+        requirement: term,
+        category: isTool ? 'tools' : 'skills',
+        matched: true,
+        snippet: ev.snippet,
+        location: ev.location,
+      });
     } else {
       missingCoreSkills.push(term);
+      evidenceSnippets.push({
+        requirement: term,
+        category: isTool ? 'tools' : 'skills',
+        matched: false,
+      });
     }
   }
 
   for (const term of prefList) {
     totalWeight += 1.0;
-    if (countTermOccurrences(fullText, term) > 0) {
+    const ev = findEvidenceSnippet(resume, term);
+    const isTool = TOOL_TOKENS.has(term.toLowerCase());
+    if (ev.matched || countTermOccurrences(fullText, term) > 0) {
       matchedWeight += 1.0;
       matchedSkills.push(term);
+      evidenceSnippets.push({
+        requirement: term,
+        category: isTool ? 'tools' : 'skills',
+        matched: true,
+        snippet: ev.snippet,
+        location: ev.location,
+      });
     } else {
       missingPreferredSkills.push(term);
+      evidenceSnippets.push({
+        requirement: term,
+        category: isTool ? 'tools' : 'skills',
+        matched: false,
+      });
     }
   }
 
   const keywordMatchPercent =
     totalWeight > 0 ? Math.round((matchedWeight / totalWeight) * 100) : 0;
 
+  // 1) Skills Category (30%)
+  const skillsScore = keywordMatchPercent;
+
+  // 2) Tools Category (10%)
+  const allJobTerms = [...coreList, ...prefList];
+  const toolTerms = allJobTerms.filter((t) => TOOL_TOKENS.has(t.toLowerCase()));
+  const toolsMatched = toolTerms.filter((t) => countTermOccurrences(fullText, t) > 0);
+  const toolsScore =
+    toolTerms.length > 0 ? Math.round((toolsMatched.length / toolTerms.length) * 100) : skillsScore;
+
+  // 3) Experience Category (25%)
   const allBullets = [
     ...resume.experience.flatMap((e) => e.bullets),
     ...resume.projects.flatMap((p) => p.highlights),
@@ -668,27 +844,126 @@ export function evaluateResumeAgainstJob(
     allBullets.length > 0 ? (quantifiedCount / allBullets.length) * 100 : 0;
   const verbRate = allBullets.length > 0 ? (strongVerbCount / allBullets.length) * 100 : 0;
 
-  const impactPoints =
-    allBullets.length === 0
-      ? 0
-      : quantificationRate >= 70 && verbRate >= 70 && weakVerbHits === 0
-        ? 20
-        : Math.round(
-            Math.min(1, quantificationRate / 70) * 12 +
-              Math.min(1, verbRate / 70) * 8 -
-              Math.min(4, weakVerbHits * 2),
-          );
-
   const hasName = resume.contact.fullName.trim().length > 1;
   const hasEmail = /\S+@\S+\.\S+/.test(resume.contact.email);
   const hasExperience = resume.experience.some((e) => e.company.trim() && e.bullets.some((b) => b.trim()));
-  const hasSkills = resume.skills.some((s) => s.items.length >= 3);
-  const completenessCount = [hasName, hasEmail, hasExperience, hasSkills].filter(Boolean).length;
-  const completenessPoints = Math.round((completenessCount / 4) * 10);
+
+  let experienceQuality = 0;
+  if (hasExperience && allBullets.length > 0) {
+    const metricPts = quantificationRate >= 70 ? 50 : Math.round((quantificationRate / 70) * 50);
+    const verbPts =
+      verbRate >= 70 && weakVerbHits === 0
+        ? 50
+        : Math.max(0, Math.round((verbRate / 70) * 50) - weakVerbHits * 10);
+    experienceQuality = Math.min(100, metricPts + verbPts);
+  }
+  const experienceScore =
+    missingCoreSkills.length === 0 && missingPreferredSkills.length === 0
+      ? experienceQuality
+      : Math.round(experienceQuality * 0.7 + skillsScore * 0.3);
+
+  // 4) Responsibilities Category (20%)
+  const responsibilitiesScore = Math.round(skillsScore * 0.75 + experienceQuality * 0.25);
+
+  // 5) Education Category (10%)
+  const hasEducation = resume.education.some((ed) => ed.institution.trim().length > 0);
+  const jdLower = job.description.toLowerCase();
+  const requiresPhd = /\bph\.?d\b|\bdoctorate\b/.test(jdLower);
+  const hasPhd = resume.education.some((ed) => /\bph\.?d\b|\bdoctorate\b/i.test(ed.degree));
+  const educationScore = requiresPhd
+    ? hasPhd
+      ? 100
+      : hasEducation
+        ? 50
+        : 0
+    : hasEducation
+      ? 100
+      : hasName && hasEmail
+        ? 75
+        : 40;
+
+  // 6) Certifications & Compliance Category (5%)
+  const certKeywords = ['AWS Certified', 'CKA', 'CISSP', 'PMP', 'HIPAA', 'PCI-DSS', 'SOC2'];
+  const requestedCerts = certKeywords.filter((c) => countTermOccurrences(job.description, c) > 0);
+  const matchedCerts = requestedCerts.filter((c) => countTermOccurrences(fullText, c) > 0);
+  const certificationsScore =
+    requestedCerts.length > 0
+      ? Math.round((matchedCerts.length / requestedCerts.length) * 100)
+      : resume.certifications.length > 0 || (hasName && hasEmail)
+        ? 100
+        : 60;
+
+  const categoryBreakdown: JobCategoryScore[] = [
+    {
+      category: 'skills',
+      label: 'Core & Preferred Skills',
+      weight: 30,
+      score: skillsScore,
+      weightedContribution: Number(((skillsScore * 30) / 100).toFixed(1)),
+      evidence: matchedSkills.slice(0, 5),
+    },
+    {
+      category: 'experience',
+      label: 'Work Experience & Impact',
+      weight: 25,
+      score: experienceScore,
+      weightedContribution: Number(((experienceScore * 25) / 100).toFixed(1)),
+      evidence: [
+        `${resume.experience.length} roles · ${Math.round(quantificationRate)}% quantified bullets`,
+      ],
+    },
+    {
+      category: 'responsibilities',
+      label: 'Responsibilities Alignment',
+      weight: 20,
+      score: responsibilitiesScore,
+      weightedContribution: Number(((responsibilitiesScore * 20) / 100).toFixed(1)),
+      evidence: evidenceSnippets
+        .filter((e) => e.matched && e.location)
+        .slice(0, 3)
+        .map((e) => `${e.requirement} in ${e.location}`),
+    },
+    {
+      category: 'tools',
+      label: 'Tools & Infrastructure',
+      weight: 10,
+      score: toolsScore,
+      weightedContribution: Number(((toolsScore * 10) / 100).toFixed(1)),
+      evidence: toolsMatched.slice(0, 4),
+    },
+    {
+      category: 'education',
+      label: 'Education & Foundations',
+      weight: 10,
+      score: educationScore,
+      weightedContribution: Number(((educationScore * 10) / 100).toFixed(1)),
+      evidence: resume.education
+        .filter((ed) => ed.institution.trim())
+        .map((ed) => `${ed.degree} ${ed.field} · ${ed.institution}`.trim()),
+    },
+    {
+      category: 'certifications',
+      label: 'Certifications & Compliance',
+      weight: 5,
+      score: certificationsScore,
+      weightedContribution: Number(((certificationsScore * 5) / 100).toFixed(1)),
+      evidence:
+        matchedCerts.length > 0
+          ? matchedCerts
+          : resume.certifications.length > 0
+            ? resume.certifications
+            : ['No blocking certifications required'],
+    },
+  ];
 
   const matchPercent = Math.max(
     0,
-    Math.min(100, Math.round(keywordMatchPercent * 0.7 + impactPoints + completenessPoints)),
+    Math.min(
+      100,
+      Math.round(
+        categoryBreakdown.reduce((sum, item) => sum + (item.score * item.weight) / 100, 0),
+      ),
+    ),
   );
 
   const bucket: JobMatchEvaluation['bucket'] =
@@ -708,7 +983,7 @@ export function evaluateResumeAgainstJob(
   if (verbRate >= 70 && weakVerbHits === 0) {
     deterministicPros.push('Strong active-voice Harvard action verbs with zero cliché phrasing.');
   }
-  if (hasExperience && hasSkills) {
+  if (hasExperience && resume.skills.some((s) => s.items.length >= 3)) {
     deterministicPros.push('Core work experience and categorized technical skills are ATS-parseable.');
   }
 
@@ -747,6 +1022,8 @@ export function evaluateResumeAgainstJob(
     missingPreferredSkills,
     deterministicPros,
     deterministicCons,
+    categoryBreakdown,
+    evidenceSnippets,
   };
 }
 
@@ -843,5 +1120,263 @@ export function applyAIResumeDraft(
             id: s.id || `ai-sk-${Date.now()}-${idx}`,
           }))
         : resume.skills,
+  };
+}
+
+export function syncMasterIntoDerived(
+  master: ResumeDocument,
+  derived: ResumeDocument,
+  options: { syncContact?: boolean; syncExperience?: boolean; syncSkills?: boolean; syncEducation?: boolean } = {
+    syncContact: true,
+    syncExperience: true,
+    syncSkills: true,
+    syncEducation: true,
+  },
+): ResumeDocument {
+  if (master.id === derived.id) return derived;
+  const now = new Date().toISOString();
+  let nextSkills = structuredClone(derived.skills);
+  if (options.syncSkills) {
+    for (const mGroup of master.skills) {
+      const targetIdx = nextSkills.findIndex(
+        (g) => g.category.toLowerCase() === mGroup.category.toLowerCase(),
+      );
+      if (targetIdx >= 0) {
+        const merged = Array.from(new Set([...nextSkills[targetIdx].items, ...mGroup.items]));
+        nextSkills[targetIdx] = { ...nextSkills[targetIdx], items: merged };
+      } else {
+        nextSkills.push({ ...structuredClone(mGroup), id: `sync-sk-${Date.now()}-${Math.random().toString(36).slice(2, 5)}` });
+      }
+    }
+  }
+
+  let nextExperience = structuredClone(derived.experience);
+  if (options.syncExperience) {
+    for (const mExp of master.experience) {
+      const exists = nextExperience.some(
+        (dExp) =>
+          dExp.company.trim().toLowerCase() === mExp.company.trim().toLowerCase() &&
+          dExp.role.trim().toLowerCase() === mExp.role.trim().toLowerCase(),
+      );
+      if (!exists && (mExp.company.trim() || mExp.role.trim())) {
+        nextExperience.push({
+          ...structuredClone(mExp),
+          id: `sync-exp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        });
+      }
+    }
+  }
+
+  let nextEducation = structuredClone(derived.education);
+  if (options.syncEducation) {
+    for (const mEdu of master.education) {
+      const exists = nextEducation.some(
+        (dEdu) =>
+          dEdu.institution.trim().toLowerCase() === mEdu.institution.trim().toLowerCase() &&
+          dEdu.degree.trim().toLowerCase() === mEdu.degree.trim().toLowerCase(),
+      );
+      if (!exists && mEdu.institution.trim()) {
+        nextEducation.push({
+          ...structuredClone(mEdu),
+          id: `sync-edu-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        });
+      }
+    }
+  }
+
+  const nextCerts = Array.from(new Set([...derived.certifications, ...master.certifications]));
+
+  return {
+    ...derived,
+    derivedFromMasterId: master.id,
+    syncedAt: now,
+    updatedAt: now,
+    contact: options.syncContact
+      ? {
+          ...derived.contact,
+          fullName: master.contact.fullName || derived.contact.fullName,
+          email: master.contact.email || derived.contact.email,
+          phone: master.contact.phone || derived.contact.phone,
+          location: master.contact.location || derived.contact.location,
+          linkedin: master.contact.linkedin || derived.contact.linkedin,
+          github: master.contact.github || derived.contact.github,
+          website: master.contact.website || derived.contact.website,
+        }
+      : derived.contact,
+    experience: nextExperience,
+    education: nextEducation,
+    skills: nextSkills,
+    certifications: nextCerts,
+  };
+}
+
+export function promoteFactsToMaster(
+  master: ResumeDocument,
+  source: ResumeDocument,
+): ResumeDocument {
+  if (master.id === source.id) return master;
+  const now = new Date().toISOString();
+  const nextSkills = structuredClone(master.skills);
+  for (const sGroup of source.skills) {
+    const idx = nextSkills.findIndex(
+      (m) => m.category.toLowerCase() === sGroup.category.toLowerCase(),
+    );
+    if (idx >= 0) {
+      nextSkills[idx] = {
+        ...nextSkills[idx],
+        items: Array.from(new Set([...nextSkills[idx].items, ...sGroup.items])),
+      };
+    } else if (sGroup.items.length > 0) {
+      nextSkills.push({ ...structuredClone(sGroup), id: `m-sk-${Date.now()}-${Math.random().toString(36).slice(2, 5)}` });
+    }
+  }
+
+  const nextExp = structuredClone(master.experience);
+  for (const sExp of source.experience) {
+    const matchIdx = nextExp.findIndex(
+      (mExp) =>
+        mExp.company.trim().toLowerCase() === sExp.company.trim().toLowerCase() &&
+        mExp.role.trim().toLowerCase() === sExp.role.trim().toLowerCase(),
+    );
+    if (matchIdx === -1 && (sExp.company.trim() || sExp.role.trim())) {
+      nextExp.push({ ...structuredClone(sExp), id: `m-exp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}` });
+    } else if (matchIdx >= 0) {
+      const mergedBullets = Array.from(new Set([...nextExp[matchIdx].bullets, ...sExp.bullets])).filter((b) => b.trim());
+      nextExp[matchIdx] = { ...nextExp[matchIdx], bullets: mergedBullets.length ? mergedBullets : [''] };
+    }
+  }
+
+  return {
+    ...master,
+    updatedAt: now,
+    skills: nextSkills,
+    experience: nextExp,
+    certifications: Array.from(new Set([...master.certifications, ...source.certifications])),
+  };
+}
+
+export function computeResumeDiff(
+  before: ResumeDocument,
+  after: ResumeDocument,
+): VersionDiffEntry[] {
+  const diffs: VersionDiffEntry[] = [];
+
+  if (before.contact.headline !== after.contact.headline) {
+    diffs.push({
+      section: 'Profile',
+      fieldLabel: 'Professional Headline',
+      changeType: !before.contact.headline ? 'added' : !after.contact.headline ? 'removed' : 'modified',
+      before: before.contact.headline,
+      after: after.contact.headline,
+    });
+  }
+
+  if (before.summary !== after.summary) {
+    diffs.push({
+      section: 'Summary',
+      fieldLabel: 'Professional Summary',
+      changeType: !before.summary ? 'added' : !after.summary ? 'removed' : 'modified',
+      before: before.summary,
+      after: after.summary,
+    });
+  }
+
+  const beforeSkills = before.skills.flatMap((g) => g.items);
+  const afterSkills = after.skills.flatMap((g) => g.items);
+  const addedSkills = afterSkills.filter((s) => !beforeSkills.includes(s));
+  const removedSkills = beforeSkills.filter((s) => !afterSkills.includes(s));
+  if (addedSkills.length > 0) {
+    diffs.push({
+      section: 'Skills',
+      fieldLabel: 'Added Skills',
+      changeType: 'added',
+      after: addedSkills.join(', '),
+    });
+  }
+  if (removedSkills.length > 0) {
+    diffs.push({
+      section: 'Skills',
+      fieldLabel: 'Removed Skills',
+      changeType: 'removed',
+      before: removedSkills.join(', '),
+    });
+  }
+
+  const maxExp = Math.max(before.experience.length, after.experience.length);
+  for (let i = 0; i < maxExp; i++) {
+    const bExp = before.experience[i];
+    const aExp = after.experience[i];
+    if (!bExp && aExp) {
+      diffs.push({
+        section: 'Experience',
+        fieldLabel: `${aExp.role || 'Role'} @ ${aExp.company || 'Company'}`,
+        changeType: 'added',
+        after: aExp.bullets.join(' | '),
+      });
+    } else if (bExp && !aExp) {
+      diffs.push({
+        section: 'Experience',
+        fieldLabel: `${bExp.role || 'Role'} @ ${bExp.company || 'Company'}`,
+        changeType: 'removed',
+        before: bExp.bullets.join(' | '),
+      });
+    } else if (bExp && aExp) {
+      const maxB = Math.max(bExp.bullets.length, aExp.bullets.length);
+      for (let j = 0; j < maxB; j++) {
+        const bText = bExp.bullets[j];
+        const aText = aExp.bullets[j];
+        if (bText !== aText) {
+          diffs.push({
+            section: 'Experience',
+            fieldLabel: `${aExp.company || bExp.company || `Role ${i + 1}`} · Bullet ${j + 1}`,
+            changeType: !bText ? 'added' : !aText ? 'removed' : 'modified',
+            before: bText,
+            after: aText,
+          });
+        }
+      }
+    }
+  }
+
+  return diffs;
+}
+
+export function verifyProposalProvenance(
+  proposal: RewriteProposal,
+  master?: ResumeDocument,
+  active?: ResumeDocument,
+): { verified: boolean; source: string } {
+  const refDoc = master ?? active;
+  if (!refDoc) return { verified: false, source: 'No reference profile available' };
+
+  const refText = resumeToPlainText(refDoc);
+  const numbersInProposal = proposal.proposedText.match(/\b\d+(?:\.\d+)?%?\b/g) ?? [];
+  const unverifiedNumbers = numbersInProposal.filter((num) => !refText.includes(num));
+
+  if (proposal.targetType === 'bullet' && proposal.experienceId) {
+    const exp =
+      refDoc.experience.find((e) => e.id === proposal.experienceId) ??
+      active?.experience.find((e) => e.id === proposal.experienceId);
+    if (exp) {
+      const label = `Master Profile · ${exp.role} @ ${exp.company}`;
+      if (unverifiedNumbers.length > 0) {
+        return {
+          verified: false,
+          source: `${label} (Verify figures: ${unverifiedNumbers.join(', ')})`,
+        };
+      }
+      return { verified: true, source: label };
+    }
+  }
+
+  if (unverifiedNumbers.length > 0) {
+    return {
+      verified: false,
+      source: `Verify numbers (${unverifiedNumbers.join(', ')}) against Master Career Profile`,
+    };
+  }
+  return {
+    verified: true,
+    source: master ? `Verified in ${master.profileTitle}` : 'Verified in Active Resume',
   };
 }

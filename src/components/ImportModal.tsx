@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { FileUp, Loader2, X } from 'lucide-react';
-import type { ResumeDocument } from '../types/resume';
+import type { ResumeDocument, SourceFileMeta } from '../types/resume';
 import { readUploadedFilePayload } from '../utils/fileUpload';
 
 export type ImportNextAction = 'builder' | 'writer' | 'review';
@@ -8,11 +8,16 @@ export type ImportNextAction = 'builder' | 'writer' | 'review';
 interface ImportModalProps {
   open: boolean;
   onClose: () => void;
-  onImported: (parsed: Partial<ResumeDocument>, nextAction?: ImportNextAction) => void;
+  onImported: (
+    parsed: Partial<ResumeDocument>,
+    nextAction?: ImportNextAction,
+    rawFile?: { file: File; sourceFileMeta: SourceFileMeta },
+  ) => void;
 }
 
 export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
   const [rawText, setRawText] = useState('');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [filePayload, setFilePayload] = useState<{
     base64: string;
@@ -29,13 +34,18 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
     const file = e.target.files?.[0];
     if (!file) return;
     setError(null);
+    setSelectedFile(file);
     setFileName(file.name);
 
     try {
       const payload = await readUploadedFilePayload(file);
       if (payload.text !== undefined) {
         setRawText(payload.text);
-        setFilePayload(null);
+        setFilePayload({
+          base64: '',
+          mimeType: payload.mimeType,
+          fileName: payload.fileName,
+        });
       } else if (payload.fileBase64) {
         setFilePayload({
           base64: payload.fileBase64,
@@ -50,7 +60,7 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rawText.trim() && !filePayload) {
+    if (!rawText.trim() && !filePayload?.base64) {
       setError('Paste your resume text or select a PDF, DOC, DOCX, TXT, or image file.');
       return;
     }
@@ -63,7 +73,7 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: rawText.trim() || undefined,
-          fileBase64: filePayload?.base64,
+          fileBase64: filePayload?.base64 || undefined,
           mimeType: filePayload?.mimeType,
           fileName: filePayload?.fileName,
         }),
@@ -72,8 +82,22 @@ export function ImportModal({ open, onClose, onImported }: ImportModalProps) {
       if (!res.ok) {
         throw new Error(data.error || 'Failed to parse resume.');
       }
-      onImported(data.parsed, nextAction);
+
+      const rawAttachment = selectedFile
+        ? {
+            file: selectedFile,
+            sourceFileMeta: {
+              fileName: selectedFile.name,
+              mimeType: filePayload?.mimeType || selectedFile.type || 'application/octet-stream',
+              sizeBytes: selectedFile.size,
+              uploadedAt: new Date().toISOString(),
+            },
+          }
+        : undefined;
+
+      onImported(data.parsed, nextAction, rawAttachment);
       setRawText('');
+      setSelectedFile(null);
       setFileName(null);
       setFilePayload(null);
       onClose();

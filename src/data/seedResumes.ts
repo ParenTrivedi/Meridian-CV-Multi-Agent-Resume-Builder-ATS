@@ -3,7 +3,8 @@ import { ResumeDocument } from '../types/resume';
 export const SEED_RESUMES: ResumeDocument[] = [
   {
     id: 'res-elena-fullstack',
-    profileTitle: 'Senior Full-Stack Engineer',
+    profileTitle: 'Master Career Profile (Elena Vance)',
+    isMaster: true,
     updatedAt: '2026-12-08T14:20:00.000Z',
     template: 'modern',
     accentColor: 'cobalt',

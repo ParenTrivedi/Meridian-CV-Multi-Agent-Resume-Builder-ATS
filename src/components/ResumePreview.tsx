@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Eye } from 'lucide-react';
 import type { AccentTheme, DeterministicATSReport, ResumeDocument } from '../types/resume';
+import { TEMPLATE_LABELS } from '../utils/docxExport';
 
 interface ResumePreviewProps {
   resume: ResumeDocument;
@@ -22,29 +23,6 @@ const ACCENT_MAP: Record<AccentTheme, { heading: string; rule: string; link: str
     heading: 'text-emerald-800',
     rule: 'border-emerald-800',
     link: 'text-emerald-700',
-  },
-};
-
-const LABELS = {
-  en: {
-    summary: 'Summary',
-    skills: 'Technical Skills',
-    experience: 'Experience',
-    projects: 'Projects',
-    education: 'Education',
-    certifications: 'Certifications',
-    technologies: 'Technologies',
-    present: 'Present',
-  },
-  es: {
-    summary: 'Resumen Profesional',
-    skills: 'Habilidades Técnicas',
-    experience: 'Experiencia',
-    projects: 'Proyectos',
-    education: 'Educación',
-    certifications: 'Certificaciones',
-    technologies: 'Tecnologías',
-    present: 'Presente',
   },
 };
 
@@ -98,12 +76,14 @@ export function ResumePreview({ resume, atsReport }: ResumePreviewProps) {
   const isHarvard = resume.template === 'harvard';
   const isExecutive = resume.template === 'executive';
   const isCompact = resume.template === 'compact';
+  const isAcademic = resume.template === 'academic';
 
-  const accent = isHarvard
-    ? { heading: 'text-slate-950', rule: 'border-slate-900', link: 'text-slate-900' }
-    : ACCENT_MAP[resume.accentColor];
+  const accent =
+    isHarvard || isAcademic
+      ? { heading: 'text-slate-950', rule: 'border-slate-900', link: 'text-slate-900' }
+      : ACCENT_MAP[resume.accentColor];
 
-  const lang = LABELS[resume.language ?? 'en'];
+  const lang = TEMPLATE_LABELS[resume.language ?? 'en'] ?? TEMPLATE_LABELS.en;
   const sectionOrder = resume.sectionOrder ?? 'skills-first';
 
   const contactItems = [
@@ -115,9 +95,10 @@ export function ResumePreview({ resume, atsReport }: ResumePreviewProps) {
     resume.contact.website,
   ].filter((item) => item && item.trim().length > 0);
 
-  const headingClass = isHarvard
-    ? 'border-b border-slate-900 pb-0.5 text-xs font-bold tracking-wide uppercase text-slate-950'
-    : `border-b border-slate-200 pb-1 text-xs font-bold tracking-wide uppercase ${accent.heading}`;
+  const headingClass =
+    isHarvard || isAcademic
+      ? 'border-b border-slate-900 pb-0.5 text-xs font-bold tracking-wide uppercase text-slate-950'
+      : `border-b border-slate-200 pb-1 text-xs font-bold tracking-wide uppercase ${accent.heading}`;
 
   const summarySection = resume.summary.trim() ? (
     <section key="summary" className={isCompact || isHarvard ? 'mt-3.5' : 'mt-5'}>
@@ -165,15 +146,15 @@ export function ResumePreview({ resume, atsReport }: ResumePreviewProps) {
                   <span className="font-bold text-slate-950">{exp.role || 'Role Title'}</span>
                   {exp.company && (
                     <span className="text-slate-800">
-                      {isHarvard ? `, ${exp.company}` : ` · ${exp.company}`}
+                      {isHarvard || isAcademic ? `, ${exp.company}` : ` · ${exp.company}`}
                     </span>
                   )}
-                  {isHarvard && exp.location && (
+                  {(isHarvard || isAcademic) && exp.location && (
                     <span className="text-slate-700"> – {exp.location}</span>
                   )}
                 </div>
                 <div className="text-xs text-slate-700 italic tabular-nums">
-                  {!isHarvard && exp.location ? `${exp.location} · ` : ''}
+                  {!(isHarvard || isAcademic) && exp.location ? `${exp.location} · ` : ''}
                   {exp.startDate || 'Start'} – {exp.current ? lang.present : exp.endDate || 'End'}
                 </div>
               </div>
@@ -278,6 +259,53 @@ export function ResumePreview({ resume, atsReport }: ResumePreviewProps) {
       </section>
     ) : null;
 
+  const academicSections = resume.academicExtras ? (
+    <>
+      {resume.academicExtras.researchInterests.trim() && (
+        <section key="research" className="mt-4">
+          <h2 className={headingClass}>{lang.research}</h2>
+          <p className="mt-1.5 text-slate-800">{resume.academicExtras.researchInterests}</p>
+        </section>
+      )}
+      {resume.academicExtras.publications.some((p) => p.trim()) && (
+        <section key="publications" className="mt-4">
+          <h2 className={headingClass}>{lang.publications}</h2>
+          <ul className="mt-1.5 list-disc space-y-1 pl-4 text-slate-800">
+            {resume.academicExtras.publications
+              .filter((p) => p.trim())
+              .map((pub, idx) => (
+                <li key={idx}>{pub}</li>
+              ))}
+          </ul>
+        </section>
+      )}
+      {resume.academicExtras.teachingExperience.some((t) => t.trim()) && (
+        <section key="teaching" className="mt-4">
+          <h2 className={headingClass}>{lang.teaching}</h2>
+          <ul className="mt-1.5 list-disc space-y-1 pl-4 text-slate-800">
+            {resume.academicExtras.teachingExperience
+              .filter((t) => t.trim())
+              .map((item, idx) => (
+                <li key={idx}>{item}</li>
+              ))}
+          </ul>
+        </section>
+      )}
+      {resume.academicExtras.grantsAwards.some((g) => g.trim()) && (
+        <section key="grants" className="mt-4">
+          <h2 className={headingClass}>{lang.grants}</h2>
+          <ul className="mt-1.5 list-disc space-y-1 pl-4 text-slate-800">
+            {resume.academicExtras.grantsAwards
+              .filter((g) => g.trim())
+              .map((item, idx) => (
+                <li key={idx}>{item}</li>
+              ))}
+          </ul>
+        </section>
+      )}
+    </>
+  ) : null;
+
   const orderedSections =
     sectionOrder === 'education-first'
       ? [summarySection, educationSection, skillsSection, experienceSection, projectsSection]
@@ -316,17 +344,20 @@ export function ResumePreview({ resume, atsReport }: ResumePreviewProps) {
           isCompact || isHarvard
             ? 'p-7 text-[12.5px] leading-[1.42]'
             : 'p-8 sm:p-10 text-[13px] leading-[1.5]'
-        } ${isExecutive ? 'font-serif' : 'font-sans'}`}
+        } ${isExecutive || isAcademic ? 'font-serif' : 'font-sans'}`}
       >
-        {/* Header */}
         <header
-          className={`${isExecutive || isHarvard ? 'text-center' : ''} ${
+          className={`${isExecutive || isHarvard || isAcademic ? 'text-center' : ''} ${
             isHarvard ? 'pb-2' : `border-b pb-4 ${accent.rule}`
           }`}
         >
           <h1
             className={`font-bold tracking-tight text-slate-950 ${
-              isExecutive ? 'font-serif text-2xl' : isCompact || isHarvard ? 'text-xl' : 'text-2xl'
+              isExecutive || isAcademic
+                ? 'font-serif text-2xl'
+                : isCompact || isHarvard
+                  ? 'text-xl'
+                  : 'text-2xl'
             }`}
           >
             {resume.contact.fullName.trim() || 'Your Full Name'}
@@ -339,7 +370,7 @@ export function ResumePreview({ resume, atsReport }: ResumePreviewProps) {
           {contactItems.length > 0 && (
             <p
               className={`mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-700 ${
-                isExecutive || isHarvard ? 'justify-center' : ''
+                isExecutive || isHarvard || isAcademic ? 'justify-center' : ''
               }`}
             >
               {contactItems.map((item, idx) => (
@@ -347,7 +378,7 @@ export function ResumePreview({ resume, atsReport }: ResumePreviewProps) {
                   <span>{item}</span>
                   {idx < contactItems.length - 1 && (
                     <span aria-hidden="true" className="text-slate-400">
-                      {isHarvard ? '|' : '·'}
+                      {isHarvard || isAcademic ? '|' : '·'}
                     </span>
                   )}
                 </span>
@@ -357,6 +388,7 @@ export function ResumePreview({ resume, atsReport }: ResumePreviewProps) {
         </header>
 
         {orderedSections}
+        {academicSections}
       </article>
     </div>
   );

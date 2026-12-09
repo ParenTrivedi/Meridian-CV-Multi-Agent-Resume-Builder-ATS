@@ -10,11 +10,15 @@ import {
   bulletHasMetric,
   bulletHasPersonalPronoun,
   bulletStartsWithStrongVerb,
+  computeResumeDiff,
   countTermOccurrences,
   evaluateResumeATS,
   evaluateResumeAgainstJob,
   extractJobKeywords,
   findWeakOrSuperfluousVerbs,
+  promoteFactsToMaster,
+  syncMasterIntoDerived,
+  verifyProposalProvenance,
 } from './atsEngine';
 import { mergeParsedResumeIntoDocument } from './fileUpload';
 
@@ -31,9 +35,12 @@ test('bulletHasMetric detects percentages, currency, latency, and counts', () =>
   assert.equal(bulletHasMetric('Helped team with various tasks and sprint planning.'), false);
 });
 
-test('bulletStartsWithStrongVerb distinguishes action leadership from passive phrasing', () => {
+test('bulletStartsWithStrongVerb distinguishes action leadership from passive phrasing across languages', () => {
   assert.equal(bulletStartsWithStrongVerb('Architected real-time dashboard in React.'), true);
   assert.equal(bulletStartsWithStrongVerb('Helped maintain GraphQL gateway.'), false);
+  assert.equal(bulletStartsWithStrongVerb('Conçu une architecture distribuée résiliente.'), true);
+  assert.equal(bulletStartsWithStrongVerb('Entwickelt skalierbare Microservices in Go.'), true);
+  assert.equal(bulletStartsWithStrongVerb('Desenvolvi APIs de pagamento com baixa latência.'), true);
 });
 
 test('extractJobKeywords prioritizes Agent 1 JDStrategyResult when available', () => {
@@ -131,7 +138,7 @@ test('evaluateResumeATS indexes per-role technologies line for keyword matching'
   assert.ok(k8s?.locations.includes('Experience'));
 });
 
-test('evaluateResumeAgainstJob classifies 100% perfect matches, >60% matches, and <60% stretch roles', () => {
+test('evaluateResumeAgainstJob classifies 100% perfect matches, >60% matches, and <60% stretch roles with 6-category weights', () => {
   const alex = SEED_RESUMES.find((r) => r.id === 'res-alex-harvard-example');
   assert.ok(alex);
 
@@ -144,6 +151,10 @@ test('evaluateResumeAgainstJob classifies 100% perfect matches, >60% matches, an
   assert.equal(perfectEval.matchPercent, 100);
   assert.equal(perfectEval.bucket, 'perfect');
   assert.equal(perfectEval.deterministicCons.length, 0);
+  assert.equal(perfectEval.categoryBreakdown.length, 6);
+  const weightSum = perfectEval.categoryBreakdown.reduce((acc, c) => acc + c.weight, 0);
+  assert.equal(weightSum, 100);
+  assert.ok(perfectEval.evidenceSnippets.some((e) => e.matched && Boolean(e.snippet)));
 
   const strongEval = evaluateResumeAgainstJob(alex, linearity);
   assert.ok(strongEval.matchPercent > 60 && strongEval.matchPercent < 100, `Expected >60 and <100, got ${strongEval.matchPercent}`);
@@ -241,4 +252,74 @@ test('mergeParsedResumeIntoDocument clears stale contact, summary, projects, and
   assert.equal(merged.projects.length, 0);
   assert.equal(merged.certifications.length, 0);
   assert.equal(merged.targetJob.title, elena.targetJob.title);
+});
+
+test('syncMasterIntoDerived and promoteFactsToMaster keep Master Career Profile and derived profiles aligned', () => {
+  const master = structuredClone(SEED_RESUMES[0]);
+  master.isMaster = true;
+  master.skills[0].items.push('GraphQL Federation');
+  master.certifications.push('AWS Solutions Architect');
+
+  const derived = createBlankResume('Derived Backend Role');
+  const synced = syncMasterIntoDerived(master, derived);
+
+  assert.equal(synced.derivedFromMasterId, master.id);
+  assert.equal(synced.contact.fullName, master.contact.fullName);
+  assert.ok(synced.skills.flatMap((g) => g.items).includes('GraphQL Federation'));
+  assert.ok(synced.certifications.includes('AWS Solutions Architect'));
+
+  synced.certifications.push('CKA');
+  const promoted = promoteFactsToMaster(master, synced);
+  assert.ok(promoted.certifications.includes('CKA'));
+});
+
+test('computeResumeDiff detects headline, summary, skills, and bullet changes across versions', () => {
+  const before = structuredClone(SEED_RESUMES[0]);
+  const after = structuredClone(before);
+  after.contact.headline = 'Principal Distributed Systems Engineer';
+  after.skills[0].items.push('Rust');
+  after.experience[0].bullets[0] = 'Architected Rust ingestion service cutting p99 latency by 45%.';
+
+  const diffs = computeResumeDiff(before, after);
+  assert.ok(diffs.some((d) => d.section === 'Profile' && d.changeType === 'modified'));
+  assert.ok(diffs.some((d) => d.section === 'Skills' && d.after?.includes('Rust')));
+  assert.ok(diffs.some((d) => d.section === 'Experience' && d.changeType === 'modified'));
+});
+
+test('verifyProposalProvenance distinguishes grounded facts from unverified numeric claims', () => {
+  const master = structuredClone(SEED_RESUMES[0]);
+  const grounded = verifyProposalProvenance(
+    {
+      id: 'p-good',
+      targetType: 'summary',
+      contextLabel: 'Summary',
+      originalText: master.summary,
+      proposedText: master.summary,
+      rationale: 'Verified summary alignment',
+      keywordsAdded: ['TypeScript'],
+      status: 'pending',
+    },
+    master,
+    master,
+  );
+  assert.equal(grounded.verified, true);
+
+  const ungrounded = verifyProposalProvenance(
+    {
+      id: 'p-bad',
+      targetType: 'bullet',
+      experienceId: master.experience[0].id,
+      bulletIndex: 0,
+      contextLabel: 'Bullet 1',
+      originalText: master.experience[0].bullets[0],
+      proposedText: 'Boosted throughput by 987% and saved $42M in compute.',
+      rationale: 'Unverified metric claim',
+      keywordsAdded: [],
+      status: 'pending',
+    },
+    master,
+    master,
+  );
+  assert.equal(ungrounded.verified, false);
+  assert.ok(ungrounded.source.includes('Verify figures'));
 });

@@ -1,4 +1,5 @@
-import type { ResumeDocument } from '../types/resume';
+import type { ResumeDocument, SourceFileMeta } from '../types/resume';
+import { saveRawFileBlob } from './rawFileStore';
 
 export interface UploadedFilePayload {
   fileName: string;
@@ -62,7 +63,10 @@ export async function uploadAndParseJobDescription(
   return data.parsed as { title: string; company: string; description: string };
 }
 
-export async function uploadAndParseResume(file: File): Promise<Partial<ResumeDocument>> {
+export async function uploadAndParseResume(
+  file: File,
+  resumeIdToPreserve?: string,
+): Promise<{ parsed: Partial<ResumeDocument>; sourceFileMeta: SourceFileMeta }> {
   const payload = await readUploadedFilePayload(file);
   const res = await fetch('/api/agents/parse-resume', {
     method: 'POST',
@@ -73,12 +77,32 @@ export async function uploadAndParseResume(file: File): Promise<Partial<ResumeDo
   if (!res.ok) {
     throw new Error(data.error || 'Failed to parse uploaded resume file.');
   }
-  return data.parsed as Partial<ResumeDocument>;
+
+  const sourceFileMeta: SourceFileMeta = {
+    fileName: file.name,
+    mimeType: payload.mimeType,
+    sizeBytes: file.size,
+    uploadedAt: new Date().toISOString(),
+  };
+
+  if (resumeIdToPreserve) {
+    try {
+      await saveRawFileBlob(resumeIdToPreserve, file);
+    } catch {
+      // ignore IndexedDB failure in non-browser/restricted environments
+    }
+  }
+
+  return {
+    parsed: data.parsed as Partial<ResumeDocument>,
+    sourceFileMeta,
+  };
 }
 
 export function mergeParsedResumeIntoDocument(
   base: ResumeDocument,
   parsed: Partial<ResumeDocument>,
+  sourceFileMeta?: SourceFileMeta,
 ): ResumeDocument {
   const c = parsed.contact;
   return {
@@ -115,6 +139,7 @@ export function mergeParsedResumeIntoDocument(
       ? parsed.skills
       : [{ id: `sk-${Date.now()}`, category: 'Core Skills', items: [] }],
     certifications: parsed.certifications ?? [],
+    sourceFileMeta: sourceFileMeta ?? base.sourceFileMeta,
     agentReport: undefined,
     coverLetter: undefined,
     updatedAt: new Date().toISOString(),

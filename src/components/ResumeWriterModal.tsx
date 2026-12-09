@@ -10,14 +10,17 @@ import {
   ThumbsUp,
   X,
 } from 'lucide-react';
-import type { AIResumeWriterResult, ResumeDocument } from '../types/resume';
+import type { AIResumeWriterResult, ResumeDocument, SourceFileMeta } from '../types/resume';
 import { uploadAndParseResume } from '../utils/fileUpload';
 
 interface ResumeWriterModalProps {
   open: boolean;
   resume: ResumeDocument;
   onClose: () => void;
-  onSyncParsedResume?: (parsed: Partial<ResumeDocument>) => ResumeDocument;
+  onSyncParsedResume?: (
+    parsed: Partial<ResumeDocument>,
+    sourceFileMeta?: SourceFileMeta,
+  ) => ResumeDocument;
   onApplyDraft: (
     draft: AIResumeWriterResult,
     sections?: Array<'headline' | 'summary' | 'experience' | 'projects' | 'skills'>,
@@ -94,9 +97,9 @@ export function ResumeWriterModal({
     setError(null);
     setUploadedFileName(null);
     try {
-      const parsed = await uploadAndParseResume(file);
+      const { parsed, sourceFileMeta } = await uploadAndParseResume(file, resume.id);
       const updatedResume = onSyncParsedResume
-        ? onSyncParsedResume(parsed)
+        ? onSyncParsedResume(parsed, sourceFileMeta)
         : {
             ...resume,
             contact: { ...resume.contact, ...(parsed.contact ?? {}) },
@@ -108,6 +111,7 @@ export function ResumeWriterModal({
             certifications: parsed.certifications?.length
               ? parsed.certifications
               : resume.certifications,
+            sourceFileMeta,
           };
       setUploadedFileName(file.name);
       const roleHint =

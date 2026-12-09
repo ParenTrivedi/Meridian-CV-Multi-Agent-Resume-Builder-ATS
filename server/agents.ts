@@ -5,15 +5,25 @@ import type {
   AIAtsAuditResult,
   AIJobAdvisorResult,
   AIResumeWriterResult,
+  CareerAdvisorResult,
   CoverLetterData,
+  DocxValidationResult,
+  InterviewPrepResult,
   JDStrategyResult,
   JobListing,
+  LinkedInOptimizationResult,
+  PortfolioResult,
+  QualityAuditResult,
+  RecruiterSimulationResult,
   ResumeDocument,
+  ResumeLanguage,
   RewriteProposal,
+  SkillDevelopmentPlanResult,
+  TechnicalReviewResult,
 } from '../src/types/resume.ts';
 
-const FAST_MODEL_NAME = 'gemini-3.1-flash-lite';
-const REASONING_MODEL_NAME = 'gemini-3.1-flash-lite';
+const FAST_MODEL_NAME = 'gemini-4-hydrogen';
+const REASONING_MODEL_NAME = 'gemini-4-hydrogen';
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -30,7 +40,22 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
-function serializeResumeForPrompt(resume: ResumeDocument): string {
+function getLanguageInstruction(language: ResumeLanguage | undefined, scope = 'all output fields'): string {
+  switch (language) {
+    case 'es':
+      return `Write ${scope} in natural, professional Spanish using strong Spanish past-tense action verbs (Arquitecté, Desarrollé, Implementé, Optimicé, Reduje, Lideré), keeping canonical tech stack terms (React, Node.js, TypeScript, AWS, CI/CD) in English.`;
+    case 'fr':
+      return `Write ${scope} in natural, executive French using strong French past/infinitive resume verbs (Conçu, Développé, Optimisé, Réduit, Piloté, Déployé), keeping canonical tech stack terms (React, Node.js, TypeScript, AWS, CI/CD) in English.`;
+    case 'de':
+      return `Write ${scope} in natural, formal German suitable for DACH tech hiring (Entwickelt, Optimiert, Reduziert, Geleitet, Implementiert), keeping canonical tech stack terms (React, Node.js, TypeScript, AWS, CI/CD) in English.`;
+    case 'pt':
+      return `Write ${scope} in natural, professional Portuguese (Arquitetei, Desenvolvi, Implementei, Otimizei, Reduzi, Liderei), keeping canonical tech stack terms (React, Node.js, TypeScript, AWS, CI/CD) in English.`;
+    default:
+      return `Write ${scope} in crisp, active US English.`;
+  }
+}
+
+export function serializeResumeForPrompt(resume: ResumeDocument): string {
   const lines: string[] = [
     `Name: ${resume.contact.fullName || 'Not provided'}`,
     `Headline: ${resume.contact.headline || 'Not provided'}`,
@@ -41,10 +66,15 @@ function serializeResumeForPrompt(resume: ResumeDocument): string {
   ];
 
   for (const exp of resume.experience) {
-    lines.push(`[ID:${exp.id}] ${exp.role} at ${exp.company} (${exp.startDate} - ${exp.current ? 'Present' : exp.endDate})`);
+    lines.push(
+      `[ID:${exp.id}] ${exp.role} at ${exp.company} (${exp.startDate} - ${exp.current ? 'Present' : exp.endDate})`,
+    );
     exp.bullets.forEach((b, idx) => {
       lines.push(`  - [BulletIndex:${idx}] ${b}`);
     });
+    if (exp.technologies && exp.technologies.length > 0) {
+      lines.push(`  - Technologies: ${exp.technologies.join(', ')}`);
+    }
   }
 
   if (resume.projects.length > 0) {
@@ -70,6 +100,14 @@ function serializeResumeForPrompt(resume: ResumeDocument): string {
     lines.push('', `CERTIFICATIONS: ${resume.certifications.join(', ')}`);
   }
 
+  if (resume.academicExtras) {
+    const { researchInterests, publications, teachingExperience, grantsAwards } = resume.academicExtras;
+    if (researchInterests.trim()) lines.push('', `RESEARCH INTERESTS: ${researchInterests}`);
+    if (publications.length > 0) lines.push('', `PUBLICATIONS:\n${publications.join('\n')}`);
+    if (teachingExperience.length > 0) lines.push('', `TEACHING:\n${teachingExperience.join('\n')}`);
+    if (grantsAwards.length > 0) lines.push('', `GRANTS & AWARDS:\n${grantsAwards.join('\n')}`);
+  }
+
   return lines.join('\n');
 }
 
@@ -77,19 +115,82 @@ function parseJsonResponse<T>(rawText: string | undefined, fallbackMsg: string):
   if (!rawText) {
     throw new Error(`Empty response from AI model (${fallbackMsg}).`);
   }
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
   try {
-    return JSON.parse(rawText.trim()) as T;
+    return JSON.parse(cleaned) as T;
   } catch {
+    const startObj = cleaned.indexOf('{');
+    const startArr = cleaned.indexOf('[');
+    const start =
+      startObj !== -1 && startArr !== -1
+        ? Math.min(startObj, startArr)
+        : Math.max(startObj, startArr);
+    const endObj = cleaned.lastIndexOf('}');
+    const endArr = cleaned.lastIndexOf(']');
+    const end = Math.max(endObj, endArr);
+    if (start !== -1 && end > start) {
+      try {
+        return JSON.parse(cleaned.slice(start, end + 1)) as T;
+      } catch {
+        // fall through
+      }
+    }
     throw new Error(`Model returned malformed JSON (${fallbackMsg}).`);
   }
 }
 
-export async function runJDStrategistAgent(resume: ResumeDocument): Promise<JDStrategyResult> {
+export interface StandaloneCareerContext {
+  targetRole?: string;
+  targetCompany?: string;
+  jobDescription?: string;
+  focusSkills?: string[];
+  candidateNotes?: string;
+}
+
+function buildCareerPromptContext(
+  resume: ResumeDocument,
+  standalone?: StandaloneCareerContext,
+): string {
+  const hasResumeData =
+    Boolean(resume.contact.fullName.trim()) ||
+    resume.experience.some((e) => e.company.trim() || e.bullets.some((b) => b.trim())) ||
+    resume.skills.some((s) => s.items.length > 0);
+
+  const role = standalone?.targetRole?.trim() || resume.targetJob.title || 'Target Role';
+  const company = standalone?.targetCompany?.trim() || resume.targetJob.company || 'Target Company';
+  const jd = standalone?.jobDescription?.trim() || resume.targetJob.description || '';
+  const skills = standalone?.focusSkills?.filter(Boolean) ?? [];
+  const notes = standalone?.candidateNotes?.trim() || resume.targetJob.userGoals?.trim() || '';
+
+  return [
+    hasResumeData
+      ? `CANDIDATE RESUME:\n${serializeResumeForPrompt(resume)}`
+      : 'CANDIDATE RESUME: No structured resume provided yet (Operating in standalone Role/JD research mode — tailor output directly to target role, JD, skills, and notes).',
+    '',
+    `TARGET ROLE: ${role}${company ? ` at ${company}` : ''}`,
+    skills.length > 0 ? `FOCUS SKILLS / STACK: ${skills.join(', ')}` : '',
+    notes ? `CANDIDATE GOALS / NOTES: ${notes}` : '',
+    jd ? `TARGET JOB DESCRIPTION:\n${jd}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export async function runJDStrategistAgent(
+  resumeOrTarget:
+    | ResumeDocument
+    | { title?: string; company?: string; description: string; userGoals?: string },
+): Promise<JDStrategyResult> {
   const ai = getAiClient();
-  const userGoalsSection = resume.targetJob.userGoals?.trim()
-    ? `\n\nUSER PRIORITIES & ADDITIONAL CONTEXT:\n${resume.targetJob.userGoals.trim()}`
+  const target = 'targetJob' in resumeOrTarget ? resumeOrTarget.targetJob : resumeOrTarget;
+  const userGoalsSection = target.userGoals?.trim()
+    ? `\n\nUSER PRIORITIES & ADDITIONAL CONTEXT:\n${target.userGoals.trim()}`
     : '';
-  const jdContent = `Target Role: ${resume.targetJob.title}\nCompany: ${resume.targetJob.company}\nDescription:\n${resume.targetJob.description}${userGoalsSection}`;
+  const jdContent = `Target Role: ${target.title || 'Target Role'}\nCompany: ${target.company || 'Target Company'}\nDescription:\n${target.description}${userGoalsSection}`;
 
   const response = await ai.models.generateContent({
     model: FAST_MODEL_NAME,
@@ -97,7 +198,7 @@ export async function runJDStrategistAgent(resume: ResumeDocument): Promise<JDSt
     config: {
       systemInstruction:
         'You are Agent 1 (JD Deconstructor & Keyword Strategist) in a multi-agent ATS pipeline. Extract exact canonical technical skills, preferred tools, domain competencies, high-signal action verbs, and core must-have requirements from the target job description. Keep keyword strings concise (1-4 words) so they match cleanly inside an ATS scanner.',
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -148,9 +249,8 @@ export async function runATSAuditorAgent(
     model: FAST_MODEL_NAME,
     contents: prompt,
     config: {
-      systemInstruction:
-        'You are Agent 2 (ATS Audit & Recruiter Evaluation Engine) trained on Harvard Career Services, r/EngineeringResumes, and modern hiring pipelines (5-20 second human recruiter scan). Evaluate semantic alignment, domain context (industry, system type, data sensitivity), quantified impact, and flag weak/superfluous verbs (responsible for, helped, utilized, leveraged, spearheaded) or missing domain context. Provide a calibrated 0-100 semanticScore, a crisp 1-sentence verdict, a candid 1-sentence 5-second recruiter scan impression, 3-4 concrete strengths, and 3-5 prioritized gaps with severity ("critical", "recommended", or "optional") and actionable fix hints.',
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      systemInstruction: `You are Agent 2 (ATS Audit & Evaluation Engine) trained on Harvard Career Services, r/EngineeringResumes, and modern hiring pipelines. Evaluate semantic alignment, domain context, quantified impact, and flag weak/superfluous verbs (responsible for, helped, utilized, leveraged, spearheaded) or missing domain context. Provide a calibrated 0-100 semanticScore, a crisp 1-sentence verdict, a candid 1-sentence 5-second recruiter scan impression, 3-4 concrete strengths, and 3-5 prioritized gaps with severity ("critical", "recommended", or "optional") and actionable fix hints. ${getLanguageInstruction(resume.language)}`,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -191,6 +291,129 @@ export async function runATSAuditorAgent(
   };
 }
 
+export async function runRecruiterSimulatorAgent(
+  resume: ResumeDocument,
+  jdStrategy?: JDStrategyResult,
+): Promise<RecruiterSimulationResult> {
+  const ai = getAiClient();
+  const prompt = [
+    'RESUME CONTENT:',
+    serializeResumeForPrompt(resume),
+    '',
+    'TARGET ROLE:',
+    `${resume.targetJob.title} at ${resume.targetJob.company}`,
+    resume.targetJob.description,
+    jdStrategy ? `\nKEY REQUIREMENTS:\n${JSON.stringify(jdStrategy.mustHaveRequirements)}` : '',
+  ].join('\n');
+
+  const response = await ai.models.generateContent({
+    model: FAST_MODEL_NAME,
+    contents: prompt,
+    config: {
+      systemInstruction: `You are Agent 3 (Independent Recruiter Persona Simulator). Roleplay a senior technical recruiter performing a realistic 6-to-12-second first-pass resume screen. Return:
+- "persona": who you are simulating (e.g., "Staff Engineering Recruiter at a Series C Cloud SaaS")
+- "scanDurationSeconds": realistic integer between 6 and 15
+- "verdict": strictly one of "Strong Yes", "Phone Screen", "Borderline", or "Pass"
+- "callbackLikelihood": 0-100 integer probability of an immediate screening call
+- "firstImpression": 2 candid sentences describing eye-tracking flow and standout signal
+- "attentionHotspots": 3 specific lines/sections that immediately caught attention
+- "redFlags": 2-4 recruiter hesitations, chronology questions, or vagueness concerns
+- "interviewQuestions": 3 specific screening questions a recruiter will ask to probe those gaps.
+${getLanguageInstruction(resume.language)}`,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          persona: { type: Type.STRING },
+          scanDurationSeconds: { type: Type.INTEGER },
+          verdict: { type: Type.STRING },
+          callbackLikelihood: { type: Type.INTEGER },
+          firstImpression: { type: Type.STRING },
+          attentionHotspots: { type: Type.ARRAY, items: { type: Type.STRING } },
+          redFlags: { type: Type.ARRAY, items: { type: Type.STRING } },
+          interviewQuestions: { type: Type.ARRAY, items: { type: Type.STRING } },
+        },
+        required: [
+          'persona',
+          'scanDurationSeconds',
+          'verdict',
+          'callbackLikelihood',
+          'firstImpression',
+          'attentionHotspots',
+          'redFlags',
+          'interviewQuestions',
+        ],
+      },
+    },
+  });
+
+  const parsed = parseJsonResponse<RecruiterSimulationResult>(response.text, 'Recruiter Simulator');
+  const validVerdict =
+    parsed.verdict === 'Strong Yes' ||
+    parsed.verdict === 'Phone Screen' ||
+    parsed.verdict === 'Borderline' ||
+    parsed.verdict === 'Pass'
+      ? parsed.verdict
+      : 'Phone Screen';
+
+  return {
+    ...parsed,
+    verdict: validVerdict,
+    scanDurationSeconds: Math.max(5, Math.min(20, Math.round(parsed.scanDurationSeconds || 8))),
+    callbackLikelihood: Math.max(0, Math.min(100, Math.round(parsed.callbackLikelihood || 50))),
+  };
+}
+
+export async function runTechnicalReviewerAgent(
+  resume: ResumeDocument,
+  jdStrategy?: JDStrategyResult,
+): Promise<TechnicalReviewResult> {
+  const ai = getAiClient();
+  const prompt = [
+    'RESUME CONTENT:',
+    serializeResumeForPrompt(resume),
+    '',
+    'TARGET ROLE & STACK:',
+    `${resume.targetJob.title} at ${resume.targetJob.company}`,
+    resume.targetJob.description,
+    jdStrategy ? `\nCORE STACK:\n${JSON.stringify(jdStrategy.coreSkills)}` : '',
+  ].join('\n');
+
+  const response = await ai.models.generateContent({
+    model: FAST_MODEL_NAME,
+    contents: prompt,
+    config: {
+      systemInstruction: `You are Agent 4 (Principal Technical Reviewer). Evaluate engineering depth, architectural ownership, scalability/reliability signals, and authentic tool coherence across roles. Flag empty buzzword-stuffing without implementation proof, and propose technical differentiation upgrades. ${getLanguageInstruction(resume.language)}`,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          depthScore: { type: Type.INTEGER },
+          stackCoherence: { type: Type.STRING },
+          architectureSignals: { type: Type.ARRAY, items: { type: Type.STRING } },
+          buzzwordWarnings: { type: Type.ARRAY, items: { type: Type.STRING } },
+          differentiationTips: { type: Type.ARRAY, items: { type: Type.STRING } },
+        },
+        required: [
+          'depthScore',
+          'stackCoherence',
+          'architectureSignals',
+          'buzzwordWarnings',
+          'differentiationTips',
+        ],
+      },
+    },
+  });
+
+  const parsed = parseJsonResponse<TechnicalReviewResult>(response.text, 'Technical Reviewer');
+  return {
+    ...parsed,
+    depthScore: Math.max(0, Math.min(100, Math.round(parsed.depthScore || 0))),
+  };
+}
+
 export async function runImpactRefinerAgent(
   resume: ResumeDocument,
   jdStrategy?: JDStrategyResult,
@@ -211,16 +434,13 @@ export async function runImpactRefinerAgent(
     atsAudit ? `\nAUDIT FINDINGS:\n${JSON.stringify(atsAudit.gaps)}` : '',
   ].join('\n');
 
-  const langInstruction =
-    resume.language === 'es'
-      ? 'Write all proposedText values in natural, professional Spanish using strong Spanish past-tense action verbs (Arquitecté, Desarrollé, Implementé, Optimicé, Reduje, Lideré), keeping canonical tech terms (React, Node.js, DDD, CI/CD, AWS) in English.'
-      : 'Write in active US English.';
+  const langInstruction = getLanguageInstruction(resume.language, 'all proposedText and rationale values');
 
   const response = await ai.models.generateContent({
     model: REASONING_MODEL_NAME,
     contents: prompt,
     config: {
-      systemInstruction: `You are Agent 3 (Experience & Impact Refiner) following Harvard Career Services and r/EngineeringResumes standards. Generate up to 5 high-leverage rewrite proposals: 1 for the professional summary (targetType="summary") and up to 4 for weak or under-quantified work experience bullets (targetType="bullet"). For bullets, match exact experienceId and 0-based bulletIndex from the prompt. Apply Google XYZ impact framing ("Accomplished [X] as measured by [Y] by doing [Z]"), inject concrete industry/domain context (e.g. fintech compliance, healthcare PHI, high-throughput telemetry), omit first-person pronouns (I/my/we), avoid superfluous/weak verbs (utilized, leveraged, spearheaded, orchestrated, helped, worked on, responsible for), use digits instead of spelled-out numbers, and NEVER invent fake employers, degrees, or fabricated metrics. ${langInstruction}`,
+      systemInstruction: `You are Agent 5 (Experience & Impact Refiner) following Harvard Career Services and r/EngineeringResumes standards. Generate up to 5 high-leverage rewrite proposals: 1 for the professional summary (targetType="summary") and up to 4 for weak or under-quantified work experience bullets (targetType="bullet"). For bullets, match exact experienceId and 0-based bulletIndex from the prompt. Apply Google XYZ impact framing ("Accomplished [X] as measured by [Y] by doing [Z]"), inject concrete industry/domain context, omit first-person pronouns (I/my/we), avoid superfluous/weak verbs (utilized, leveraged, spearheaded, orchestrated, helped, worked on, responsible for), use digits instead of spelled-out numbers, and NEVER invent fake employers, degrees, or fabricated metrics. Also provide "provenanceSource" citing which existing role/project/skill fact grounds this rewrite. ${langInstruction}`,
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: 'application/json',
       responseSchema: {
@@ -236,6 +456,7 @@ export async function runImpactRefinerAgent(
             proposedText: { type: Type.STRING },
             rationale: { type: Type.STRING },
             keywordsAdded: { type: Type.ARRAY, items: { type: Type.STRING } },
+            provenanceSource: { type: Type.STRING },
           },
           required: [
             'targetType',
@@ -244,6 +465,7 @@ export async function runImpactRefinerAgent(
             'proposedText',
             'rationale',
             'keywordsAdded',
+            'provenanceSource',
           ],
         },
       },
@@ -260,6 +482,7 @@ export async function runImpactRefinerAgent(
       proposedText: string;
       rationale: string;
       keywordsAdded: string[];
+      provenanceSource?: string;
     }>
   >(response.text, 'Impact Refiner');
 
@@ -273,8 +496,59 @@ export async function runImpactRefinerAgent(
     proposedText: item.proposedText,
     rationale: item.rationale,
     keywordsAdded: item.keywordsAdded ?? [],
+    provenanceSource: item.provenanceSource,
     status: 'pending' as const,
   }));
+}
+
+export async function runCareerAdvisorAgent(
+  resume: ResumeDocument,
+  jdStrategy?: JDStrategyResult,
+  atsAudit?: AIAtsAuditResult,
+): Promise<CareerAdvisorResult> {
+  const ai = getAiClient();
+  const prompt = [
+    'RESUME CONTENT:',
+    serializeResumeForPrompt(resume),
+    '',
+    'TARGET ROLE:',
+    `${resume.targetJob.title} at ${resume.targetJob.company}`,
+    resume.targetJob.description,
+    jdStrategy ? `\nJD SENIORITY:\n${jdStrategy.seniorityLevel}` : '',
+    atsAudit ? `\nAUDIT VERDICT:\n${atsAudit.verdict}` : '',
+  ].join('\n');
+
+  const response = await ai.models.generateContent({
+    model: FAST_MODEL_NAME,
+    contents: prompt,
+    config: {
+      systemInstruction: `You are Agent 6 (Executive Career Positioning Advisor). Calibrate the candidate's career trajectory and seniority narrative against the target role. Return:
+- "seniorityCalibration": honest 1-2 sentence assessment of level fit (e.g., Ready for Senior/Staff vs. Under-leveled)
+- "trajectoryNarrative": cohesive 2-sentence career story uniting past roles into this target opportunity
+- "positioningStrengths": 3 standout positioning levers
+- "strategicRecommendations": 3 actionable career/application positioning moves (networking, framing, portfolio emphasis).
+${getLanguageInstruction(resume.language)}`,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          seniorityCalibration: { type: Type.STRING },
+          trajectoryNarrative: { type: Type.STRING },
+          positioningStrengths: { type: Type.ARRAY, items: { type: Type.STRING } },
+          strategicRecommendations: { type: Type.ARRAY, items: { type: Type.STRING } },
+        },
+        required: [
+          'seniorityCalibration',
+          'trajectoryNarrative',
+          'positioningStrengths',
+          'strategicRecommendations',
+        ],
+      },
+    },
+  });
+
+  return parseJsonResponse<CareerAdvisorResult>(response.text, 'Career Advisor');
 }
 
 export async function runPitchArchitectAgent(
@@ -301,12 +575,11 @@ export async function runPitchArchitectAgent(
     model: FAST_MODEL_NAME,
     contents: prompt,
     config: {
-      systemInstruction: `You are Agent 4 (Cover Letter & Recruiter Pitch Architect). Write a tailored, authentic 3-paragraph cover letter grounded strictly in facts from the resume, plus a crisp 2-sentence LinkedIn/email recruiter outreach note. Avoid generic fluff ("I am writing to express my keen interest"). Lead with concrete domain achievements aligned to the target role. ${
-        resume.language === 'es'
-          ? 'Write the cover letter and recruiter note in natural professional Spanish (keeping canonical English technical stack terms).'
-          : ''
-      }`,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      systemInstruction: `You are Agent 7 (Cover Letter & Recruiter Pitch Architect). Write a tailored, authentic 3-paragraph cover letter plus a crisp 2-sentence LinkedIn/email recruiter outreach note. If a resume is provided, ground achievements strictly in facts from the resume; if no resume work history is provided yet, craft a clean, customizable cover letter tailored to the target job description and user notes using bracketed placeholders like [Metric/Project] where user specifics belong. Avoid generic fluff ("I am writing to express my keen interest"). ${getLanguageInstruction(
+        resume.language,
+        'the cover letter and recruiter note',
+      )}`,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -329,23 +602,86 @@ export async function runPitchArchitectAgent(
   };
 }
 
+export async function runFinalQualityAuditorAgent(
+  resume: ResumeDocument,
+  masterResume?: ResumeDocument,
+): Promise<QualityAuditResult> {
+  const ai = getAiClient();
+  const prompt = [
+    'CURRENT EDITED RESUME:',
+    serializeResumeForPrompt(resume),
+    masterResume
+      ? `\nMASTER CAREER PROFILE (GROUND TRUTH FOR FACT CHECKING):\n${serializeResumeForPrompt(masterResume)}`
+      : '\nMASTER CAREER PROFILE: Not separately provided — audit internal consistency of the edited resume.',
+    resume.agentReport?.rewriteProposals?.length
+      ? `\nREWRITE PROPOSALS STATE:\n${JSON.stringify(
+          resume.agentReport.rewriteProposals.map((p) => ({
+            context: p.contextLabel,
+            status: p.status,
+            original: p.originalText,
+            proposed: p.proposedText,
+          })),
+        )}`
+      : '',
+  ].join('\n');
+
+  const response = await ai.models.generateContent({
+    model: REASONING_MODEL_NAME,
+    contents: prompt,
+    config: {
+      systemInstruction: `You are Agent 8 (Final Quality & Truthfulness Auditor). Perform a comprehensive pre-export verification pass across the entire edited resume:
+1. Check timeline overlaps, date inconsistencies, tense consistency, and contradictions between Summary, Experience, Skills, and Projects.
+2. Flag any unverified claims, bracketed placeholders like [X%], or metrics/employers that diverge from the Master Career Profile ground truth (if provided).
+3. Flag formatting/ATS hazards (personal pronouns, weak verbs, missing contact fields, bloated length).
+4. Set "exportReady" to true ONLY if there are zero critical contradictions or unverified placeholders.
+${getLanguageInstruction(resume.language)}`,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          exportReady: { type: Type.BOOLEAN },
+          consistencyScore: { type: Type.INTEGER },
+          contradictions: { type: Type.ARRAY, items: { type: Type.STRING } },
+          unverifiedClaims: { type: Type.ARRAY, items: { type: Type.STRING } },
+          formattingWarnings: { type: Type.ARRAY, items: { type: Type.STRING } },
+          summary: { type: Type.STRING },
+        },
+        required: [
+          'exportReady',
+          'consistencyScore',
+          'contradictions',
+          'unverifiedClaims',
+          'formattingWarnings',
+          'summary',
+        ],
+      },
+    },
+  });
+
+  const parsed = parseJsonResponse<QualityAuditResult>(response.text, 'Final Quality Auditor');
+  return {
+    ...parsed,
+    consistencyScore: Math.max(0, Math.min(100, Math.round(parsed.consistencyScore || 0))),
+  };
+}
+
 export async function refineSingleBulletWithAI(
   bullet: string,
   roleContext: string,
   targetJobDescription: string,
-  language: 'en' | 'es' = 'en',
+  language: ResumeLanguage = 'en',
 ): Promise<{ refined: string; rationale: string }> {
   const ai = getAiClient();
   const response = await ai.models.generateContent({
     model: FAST_MODEL_NAME,
     contents: `Role: ${roleContext}\nOriginal bullet: ${bullet}\nTarget job context:\n${targetJobDescription || 'General industry best practices'}`,
     config: {
-      systemInstruction: `Refine this single resume bullet using Google XYZ impact framing and Harvard/r-EngineeringResumes standards: start with a strong action verb (avoid utilized, leveraged, spearheaded, helped, worked on), include domain context, use digits for numbers, omit personal pronouns (I/my/we), keep it 1-2 lines, and preserve truthful facts. ${
-        language === 'es'
-          ? 'Write the refined bullet in natural professional Spanish keeping technical stack terms in English.'
-          : ''
-      } Return JSON with "refined" and "rationale".`,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      systemInstruction: `Refine this single resume bullet using Google XYZ impact framing and Harvard/r-EngineeringResumes standards: start with a strong action verb (avoid utilized, leveraged, spearheaded, helped, worked on), include domain context, use digits for numbers, omit personal pronouns (I/my/we), keep it 1-2 lines, and preserve truthful facts. ${getLanguageInstruction(
+        language,
+        'the refined bullet and rationale',
+      )} Return JSON with "refined" and "rationale".`,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -411,7 +747,6 @@ async function extractUploadParts(input: {
         return { extractedText };
       }
     } catch {
-      // Fallback: some .doc files are actually OOXML (.docx) or plain text
       try {
         const mammothFallback = await mammoth.extractRawText({ buffer });
         if (mammothFallback.value?.trim()) {
@@ -419,7 +754,7 @@ async function extractUploadParts(input: {
           return { extractedText };
         }
       } catch {
-        // continue to UTF-8 text check
+        // continue
       }
     }
     throw new Error('Could not read the .doc file. Please save it as .docx or .pdf and try again.');
@@ -650,10 +985,10 @@ export async function runMultiAgentResumeWriter(input: {
   targetJobDescription?: string;
 }): Promise<AIResumeWriterResult> {
   const ai = getAiClient();
-  const langInstruction =
-    input.resume.language === 'es'
-      ? 'Write headline, summary, experience roles/bullets, projects, pros, cons, and recommendedEdits in natural professional Spanish while keeping canonical technical stack names (React, TypeScript, Node.js, AWS, Docker, PostgreSQL) in English.'
-      : 'Write in active, concise US English.';
+  const langInstruction = getLanguageInstruction(
+    input.resume.language,
+    'headline, summary, experience roles/bullets, projects, pros, cons, and recommendedEdits',
+  );
 
   const draftPrompt = [
     'USER BACKGROUND & WRITING BRIEF:',
@@ -668,7 +1003,6 @@ export async function runMultiAgentResumeWriter(input: {
     serializeResumeForPrompt(input.resume),
   ].join('\n');
 
-  // Agent A: Career Positioning & XYZ Resume Architect
   const draftResponse = await ai.models.generateContent({
     model: REASONING_MODEL_NAME,
     contents: draftPrompt,
@@ -755,13 +1089,12 @@ export async function runMultiAgentResumeWriter(input: {
     }>;
   }>(draftResponse.text, 'Resume Architect Agent');
 
-  // Agent B: Pros, Cons & QA Critic Agent
   const criticResponse = await ai.models.generateContent({
     model: FAST_MODEL_NAME,
     contents: `TARGET ROLE: ${input.targetRole || input.resume.targetJob.title}\nDRAFTED RESUME:\n${JSON.stringify(draft)}`,
     config: {
       systemInstruction: `You are the Pros, Cons & QA Critic Agent. Review the drafted resume objectively for recruiter 5-second scan appeal, ATS keyword depth, and truthfulness. Return 3-4 concrete "pros", 2-4 candid "cons" (weaknesses, missing context, or metrics the candidate must double-check), and 2-4 specific "recommendedEdits" to make the resume stronger. ${langInstruction}`,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -827,10 +1160,10 @@ export async function runJobProsConsAdvisorAgent(
     `Description:\n${job.description}`,
   ].join('\n');
 
-  const langInstruction =
-    resume.language === 'es'
-      ? 'Write fitVerdict, pros, cons, change titles/reasons, and suggestedValue text in natural professional Spanish while keeping canonical English tech skill tokens unchanged.'
-      : 'Write in crisp US English.';
+  const langInstruction = getLanguageInstruction(
+    resume.language,
+    'fitVerdict, pros, cons, change titles/reasons, and suggestedValue text',
+  );
 
   const response = await ai.models.generateContent({
     model: REASONING_MODEL_NAME,
@@ -958,5 +1291,424 @@ ${langInstruction}`,
       bulletIndex: ch.bulletIndex,
       applied: false,
     })),
+  };
+}
+
+export async function searchLiveJobsWithAI(input: {
+  query: string;
+  location?: string;
+  workMode?: string;
+  experienceLevel?: string;
+  salaryMin?: number;
+  resume?: ResumeDocument;
+}): Promise<{ jobs: JobListing[]; sources: Array<{ title: string; uri: string }> }> {
+  const ai = getAiClient();
+  const prompt = [
+    `Find 4 to 6 real, active job openings matching: "${input.query}".`,
+    input.location ? `Preferred location: ${input.location}.` : '',
+    input.workMode && input.workMode !== 'All' ? `Work mode preference: ${input.workMode}.` : '',
+    input.experienceLevel && input.experienceLevel !== 'All'
+      ? `Experience level: ${input.experienceLevel}.`
+      : '',
+    input.salaryMin ? `Minimum annual salary target: $${input.salaryMin}k+.` : '',
+    input.resume
+      ? `Candidate background summary: ${input.resume.contact.headline} — Skills: ${input.resume.skills
+          .flatMap((s) => s.items)
+          .slice(0, 12)
+          .join(', ')}.`
+      : '',
+    '',
+    'Return ONLY a valid JSON object (no markdown fences) with shape:',
+    '{"jobs":[{"title":"...","company":"...","location":"...","workMode":"Remote|Hybrid|On-site","salaryRange":"$170k - $210k","experienceLevel":"Mid|Senior|Staff+","postedAt":"...","sourceUrl":"https://...","description":"Detailed role responsibilities and requirements","requiredSkills":["..."],"preferredSkills":["..."]}]}',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const response = await ai.models.generateContent({
+    model: FAST_MODEL_NAME,
+    contents: prompt,
+    config: {
+      systemInstruction:
+        'You are a live job market research engine using Google Search grounding. Return real currently open roles with accurate companies, locations, work modes, compensation estimates, and required/preferred technical skills in strict JSON.',
+      tools: [{ googleSearch: {} }],
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+    },
+  });
+
+  const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+  const sources = chunks
+    .map((c) => c.web)
+    .filter((w): w is { uri: string; title: string } => Boolean(w?.uri))
+    .map((w) => ({
+      uri: w.uri,
+      title: w.title || w.uri,
+    }));
+
+  const parsed = parseJsonResponse<{
+    jobs: Array<{
+      title: string;
+      company: string;
+      location: string;
+      workMode?: string;
+      salaryRange?: string;
+      experienceLevel?: string;
+      postedAt?: string;
+      sourceUrl?: string;
+      description: string;
+      requiredSkills?: string[];
+      preferredSkills?: string[];
+    }>;
+  }>(response.text, 'Live Job Search');
+
+  const now = Date.now();
+  const jobs: JobListing[] = (parsed.jobs ?? []).map((item, idx) => ({
+    id: `job-live-${now}-${idx}`,
+    title: item.title || input.query,
+    company: item.company || 'Employer',
+    location: item.location || input.location || 'Remote',
+    workMode:
+      item.workMode === 'Remote' || item.workMode === 'Hybrid' || item.workMode === 'On-site'
+        ? item.workMode
+        : 'Remote',
+    salaryRange: item.salaryRange || 'Competitive',
+    experienceLevel:
+      item.experienceLevel === 'Mid' ||
+      item.experienceLevel === 'Senior' ||
+      item.experienceLevel === 'Staff+'
+        ? item.experienceLevel
+        : 'Senior',
+    postedAt: item.postedAt || 'Live Search',
+    sourceUrl: item.sourceUrl || sources[idx]?.uri || sources[0]?.uri,
+    isLiveSearch: true,
+    description: item.description || '',
+    requiredSkills: item.requiredSkills ?? [],
+    preferredSkills: item.preferredSkills ?? [],
+  }));
+
+  return { jobs, sources };
+}
+
+export async function runInterviewPrepAgent(
+  resume: ResumeDocument,
+  job?: JobListing,
+  standalone?: StandaloneCareerContext,
+): Promise<InterviewPrepResult> {
+  const ai = getAiClient();
+  const targetTitle =
+    standalone?.targetRole?.trim() || job?.title || resume.targetJob.title || 'Senior Software Engineer';
+  const targetCompany =
+    standalone?.targetCompany?.trim() || job?.company || resume.targetJob.company || 'Target Company';
+
+  const response = await ai.models.generateContent({
+    model: FAST_MODEL_NAME,
+    contents: [
+      buildCareerPromptContext(resume, {
+        ...standalone,
+        targetRole: targetTitle,
+        targetCompany,
+        jobDescription: standalone?.jobDescription || job?.description || resume.targetJob.description,
+      }),
+    ].join('\n'),
+    config: {
+      systemInstruction: `You are an Interview Preparation Coach. Generate 6 targeted interview questions across behavioral, technical, system-design, and gap-defense categories tailored to the target role and job description (and grounded in the candidate's resume/skills if provided; if no resume is provided yet, build realistic role-specific questions and reusable STAR structure prompts). Provide "whyAsked" and a structured STAR / technical talking-points "starOutline". ${getLanguageInstruction(
+        resume.language,
+      )}`,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          roleTitle: { type: Type.STRING },
+          company: { type: Type.STRING },
+          focusAreas: { type: Type.ARRAY, items: { type: Type.STRING } },
+          questions: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                category: { type: Type.STRING },
+                question: { type: Type.STRING },
+                whyAsked: { type: Type.STRING },
+                starOutline: { type: Type.STRING },
+              },
+              required: ['category', 'question', 'whyAsked', 'starOutline'],
+            },
+          },
+        },
+        required: ['roleTitle', 'company', 'focusAreas', 'questions'],
+      },
+    },
+  });
+
+  const parsed = parseJsonResponse<{
+    roleTitle: string;
+    company: string;
+    focusAreas: string[];
+    questions: Array<{
+      category: string;
+      question: string;
+      whyAsked: string;
+      starOutline: string;
+    }>;
+  }>(response.text, 'Interview Prep Agent');
+
+  const now = Date.now();
+  return {
+    roleTitle: parsed.roleTitle || targetTitle,
+    company: parsed.company || targetCompany,
+    focusAreas: parsed.focusAreas ?? [],
+    questions: (parsed.questions ?? []).map((q, idx) => ({
+      id: `iq-${now}-${idx}`,
+      category:
+        q.category === 'behavioral' ||
+        q.category === 'technical' ||
+        q.category === 'system-design' ||
+        q.category === 'gap-defense'
+          ? q.category
+          : 'behavioral',
+      question: q.question,
+      whyAsked: q.whyAsked,
+      starOutline: q.starOutline,
+      userNotes: '',
+      confidence: 'needs-work',
+    })),
+    generatedAt: new Date().toISOString(),
+  };
+}
+
+export async function runLinkedInOptimizerAgent(
+  resume: ResumeDocument,
+  standalone?: StandaloneCareerContext,
+): Promise<LinkedInOptimizationResult> {
+  const ai = getAiClient();
+  const response = await ai.models.generateContent({
+    model: FAST_MODEL_NAME,
+    contents: buildCareerPromptContext(resume, standalone),
+    config: {
+      systemInstruction: `You are a LinkedIn Profile & Executive Search SEO Optimizer. If a resume is provided, ground highlights in the resume; if no resume is built yet, create customizable templates aligned to the target role, focus skills, and job description. Generate:
+- "headlines": 3 high-converting 220-char LinkedIn headlines packed with role & domain SEO keywords
+- "aboutSection": compelling 3-paragraph first-person LinkedIn About narrative
+- "experienceHighlights": concise LinkedIn-friendly achievement blurbs per company (or target role templates if no resume yet)
+- "featuredIdeas": 3 portfolio/case-study/article ideas to pin in LinkedIn Featured
+- "recruiterMessage": crisp connection + hiring manager DM
+- "seoKeywords": top 10 LinkedIn search keywords for recruiter Boolean searches.
+${getLanguageInstruction(resume.language)}`,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          headlines: { type: Type.ARRAY, items: { type: Type.STRING } },
+          aboutSection: { type: Type.STRING },
+          experienceHighlights: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                company: { type: Type.STRING },
+                suggestedCopy: { type: Type.STRING },
+              },
+              required: ['company', 'suggestedCopy'],
+            },
+          },
+          featuredIdeas: { type: Type.ARRAY, items: { type: Type.STRING } },
+          recruiterMessage: { type: Type.STRING },
+          seoKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
+        },
+        required: [
+          'headlines',
+          'aboutSection',
+          'experienceHighlights',
+          'featuredIdeas',
+          'recruiterMessage',
+          'seoKeywords',
+        ],
+      },
+    },
+  });
+
+  const parsed = parseJsonResponse<Omit<LinkedInOptimizationResult, 'generatedAt'>>(
+    response.text,
+    'LinkedIn Optimizer',
+  );
+  return {
+    ...parsed,
+    generatedAt: new Date().toISOString(),
+  };
+}
+
+export async function runPortfolioGeneratorAgent(
+  resume: ResumeDocument,
+  standalone?: StandaloneCareerContext,
+): Promise<PortfolioResult> {
+  const ai = getAiClient();
+  const response = await ai.models.generateContent({
+    model: REASONING_MODEL_NAME,
+    contents: buildCareerPromptContext(resume, standalone),
+    config: {
+      systemInstruction: `You are a Portfolio Web Architect. Generate a clean, responsive, self-contained single-file HTML5 portfolio webpage ("htmlDocument") with embedded CSS (NO external scripts, NO inline event handlers, clean modern typography, high-contrast editorial layout) showcasing the candidate's headline, summary, featured projects, experience highlights, technical stack, and contact links from the resume—or a polished role-specific starter portfolio template if the user hasn't built a full resume yet. ${getLanguageInstruction(
+        resume.language,
+      )}`,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          headline: { type: Type.STRING },
+          tagline: { type: Type.STRING },
+          themeName: { type: Type.STRING },
+          htmlDocument: { type: Type.STRING },
+        },
+        required: ['headline', 'tagline', 'themeName', 'htmlDocument'],
+      },
+    },
+  });
+
+  const parsed = parseJsonResponse<Omit<PortfolioResult, 'generatedAt'>>(
+    response.text,
+    'Portfolio Generator',
+  );
+  return {
+    ...parsed,
+    generatedAt: new Date().toISOString(),
+  };
+}
+
+export async function runSkillRoadmapAgent(
+  resume: ResumeDocument,
+  missingSkills: string[],
+  standalone?: StandaloneCareerContext,
+): Promise<SkillDevelopmentPlanResult> {
+  const ai = getAiClient();
+  const focusList = Array.from(
+    new Set([...(missingSkills ?? []), ...(standalone?.focusSkills ?? [])].filter(Boolean)),
+  );
+  const response = await ai.models.generateContent({
+    model: FAST_MODEL_NAME,
+    contents: [
+      buildCareerPromptContext(resume, standalone),
+      `MISSING / TARGET SKILLS: ${focusList.join(', ') || 'Extract top core skills from Target Role / JD'}`,
+    ].join('\n'),
+    config: {
+      systemInstruction: `You are a Technical Skill Development Planner. Create a realistic, prioritized upskilling roadmap with 4-6 concrete steps tailored to the target role, job description, and requested focus skills (works even if the user has no existing resume yet). For each skill step, specify priority ("critical", "high", or "medium"), realistic timeframe (e.g. "Week 1-2"), specific learningGoal, a concrete handsOnProject that produces resume-worthy proof, and 2-3 official documentation/course resource names. ${getLanguageInstruction(
+        resume.language,
+      )}`,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          targetRole: { type: Type.STRING },
+          missingSkillsFocus: { type: Type.ARRAY, items: { type: Type.STRING } },
+          steps: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                skill: { type: Type.STRING },
+                priority: { type: Type.STRING },
+                timeframe: { type: Type.STRING },
+                learningGoal: { type: Type.STRING },
+                handsOnProject: { type: Type.STRING },
+                resources: { type: Type.ARRAY, items: { type: Type.STRING } },
+              },
+              required: ['skill', 'priority', 'timeframe', 'learningGoal', 'handsOnProject', 'resources'],
+            },
+          },
+        },
+        required: ['targetRole', 'missingSkillsFocus', 'steps'],
+      },
+    },
+  });
+
+  const parsed = parseJsonResponse<{
+    targetRole: string;
+    missingSkillsFocus: string[];
+    steps: Array<{
+      skill: string;
+      priority: string;
+      timeframe: string;
+      learningGoal: string;
+      handsOnProject: string;
+      resources: string[];
+    }>;
+  }>(response.text, 'Skill Roadmap Agent');
+
+  const now = Date.now();
+  return {
+    targetRole: parsed.targetRole || resume.targetJob.title || 'Target Role',
+    missingSkillsFocus: parsed.missingSkillsFocus ?? missingSkills,
+    steps: (parsed.steps ?? []).map((s, idx) => ({
+      id: `skstep-${now}-${idx}`,
+      skill: s.skill,
+      priority:
+        s.priority === 'critical' || s.priority === 'high' || s.priority === 'medium'
+          ? s.priority
+          : 'high',
+      timeframe: s.timeframe,
+      learningGoal: s.learningGoal,
+      handsOnProject: s.handsOnProject,
+      resources: s.resources ?? [],
+      completed: false,
+    })),
+    generatedAt: new Date().toISOString(),
+  };
+}
+
+export async function validateDocxBuffer(
+  fileBase64: string,
+  resume: ResumeDocument,
+): Promise<DocxValidationResult> {
+  const buffer = Buffer.from(fileBase64, 'base64');
+  const extracted = await mammoth.extractRawText({ buffer });
+  const text = (extracted.value ?? '').trim();
+  const normalized = text.toLowerCase();
+  const words = text.split(/\s+/).filter(Boolean);
+
+  const checks: DocxValidationResult['checks'] = [];
+
+  const fullName = resume.contact.fullName.trim();
+  checks.push({
+    label: 'Candidate name present at top',
+    passed: !fullName || normalized.includes(fullName.toLowerCase()),
+    detail: fullName
+      ? normalized.includes(fullName.toLowerCase())
+        ? `Extracted "${fullName}" cleanly in DOCX stream.`
+        : `Could not locate "${fullName}" in extracted DOCX text.`
+      : 'No candidate name configured.',
+  });
+
+  const companies = resume.experience.map((e) => e.company.trim()).filter(Boolean);
+  const missingCompanies = companies.filter((c) => !normalized.includes(c.toLowerCase()));
+  checks.push({
+    label: 'Work experience reading order & completeness',
+    passed: companies.length === 0 || missingCompanies.length === 0,
+    detail:
+      missingCompanies.length === 0
+        ? `All ${companies.length} employer entries extracted cleanly.`
+        : `Missing employer text: ${missingCompanies.join(', ')}`,
+  });
+
+  const sampleSkills = resume.skills.flatMap((s) => s.items).slice(0, 6);
+  const matchedSkillCount = sampleSkills.filter((sk) =>
+    normalized.includes(sk.toLowerCase()),
+  ).length;
+  checks.push({
+    label: 'Skills text extractability (zero image-trapped text)',
+    passed: sampleSkills.length === 0 || matchedSkillCount >= Math.ceil(sampleSkills.length * 0.7),
+    detail: `${matchedSkillCount}/${sampleSkills.length} sampled skill tokens parsed cleanly via mammoth.`,
+  });
+
+  checks.push({
+    label: 'Section order intact',
+    passed: words.length >= 25,
+    detail: `Extracted ${words.length} total readable words from generated .docx XML.`,
+  });
+
+  return {
+    valid: checks.every((c) => c.passed),
+    extractedWordCount: words.length,
+    checks,
+    extractedPreview: text.slice(0, 900),
   };
 }

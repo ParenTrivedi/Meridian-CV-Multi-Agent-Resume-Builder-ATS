@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FileUp, Loader2, PenTool, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Download, FileUp, Loader2, PenTool, Plus, Sparkles, Trash2 } from 'lucide-react';
 import type { ResumeDocument } from '../types/resume';
 import {
   bulletHasMetric,
@@ -11,6 +11,7 @@ import {
   uploadAndParseJobDescription,
   uploadAndParseResume,
 } from '../utils/fileUpload';
+import { downloadRawFileBlob } from '../utils/rawFileStore';
 
 interface ResumeEditorProps {
   resume: ResumeDocument;
@@ -99,13 +100,20 @@ export function ResumeEditor({
     setRefineError(null);
     setUploadedResumeName(null);
     try {
-      const parsed = await uploadAndParseResume(file);
-      onChange(mergeParsedResumeIntoDocument(resume, parsed));
+      const { parsed, sourceFileMeta } = await uploadAndParseResume(file, resume.id);
+      onChange(mergeParsedResumeIntoDocument(resume, parsed, sourceFileMeta));
       setUploadedResumeName(file.name);
     } catch (err) {
       setRefineError(err instanceof Error ? err.message : 'Unable to parse uploaded resume.');
     } finally {
       setUploadingResume(false);
+    }
+  };
+
+  const handleDownloadOriginal = async () => {
+    const ok = await downloadRawFileBlob(resume.id);
+    if (!ok) {
+      setRefineError('Original file binary is only stored on the browser where it was uploaded.');
     }
   };
 
@@ -227,6 +235,17 @@ export function ResumeEditor({
                   className="sr-only"
                 />
               </label>
+
+              {resume.sourceFileMeta && (
+                <button
+                  type="button"
+                  onClick={handleDownloadOriginal}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <Download className="h-3 w-3 text-blue-700" aria-hidden="true" />
+                  <span>Original ({resume.sourceFileMeta.fileName})</span>
+                </button>
+              )}
 
               {uploadedResumeName && (
                 <>
@@ -900,6 +919,106 @@ export function ResumeEditor({
                 </div>
               ))
             )}
+          </div>
+
+          {/* Academic CV Extras */}
+          <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-5">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">Academic CV Sections (Optional)</h3>
+              <p className="text-xs text-slate-500">
+                Include research interests, peer-reviewed publications, teaching, and grants when using the Academic CV layout.
+              </p>
+            </div>
+            <div>
+              <label htmlFor="academic-research" className="block text-xs font-medium text-slate-700 mb-1">
+                Research Interests
+              </label>
+              <input
+                id="academic-research"
+                type="text"
+                value={resume.academicExtras?.researchInterests ?? ''}
+                onChange={(e) =>
+                  patchResume({
+                    academicExtras: {
+                      researchInterests: e.target.value,
+                      publications: resume.academicExtras?.publications ?? [],
+                      teachingExperience: resume.academicExtras?.teachingExperience ?? [],
+                      grantsAwards: resume.academicExtras?.grantsAwards ?? [],
+                    },
+                  })
+                }
+                placeholder="Distributed Systems, Formal Verification, Applied Machine Learning"
+                className="w-full rounded-md border border-slate-200 px-3 py-1.5 text-sm focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="academic-publications" className="block text-xs font-medium text-slate-700 mb-1">
+                Publications (one citation per line)
+              </label>
+              <textarea
+                id="academic-publications"
+                rows={3}
+                value={(resume.academicExtras?.publications ?? []).join('\n')}
+                onChange={(e) =>
+                  patchResume({
+                    academicExtras: {
+                      researchInterests: resume.academicExtras?.researchInterests ?? '',
+                      publications: e.target.value.split('\n'),
+                      teachingExperience: resume.academicExtras?.teachingExperience ?? [],
+                      grantsAwards: resume.academicExtras?.grantsAwards ?? [],
+                    },
+                  })
+                }
+                placeholder="Doe, A., & Smith, B. (2024). High-Throughput Telemetry Engines. USENIX ATC."
+                className="w-full rounded-md border border-slate-200 px-3 py-1.5 text-xs focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="academic-teaching" className="block text-xs font-medium text-slate-700 mb-1">
+                  Teaching Experience (one per line)
+                </label>
+                <textarea
+                  id="academic-teaching"
+                  rows={2}
+                  value={(resume.academicExtras?.teachingExperience ?? []).join('\n')}
+                  onChange={(e) =>
+                    patchResume({
+                      academicExtras: {
+                        researchInterests: resume.academicExtras?.researchInterests ?? '',
+                        publications: resume.academicExtras?.publications ?? [],
+                        teachingExperience: e.target.value.split('\n'),
+                        grantsAwards: resume.academicExtras?.grantsAwards ?? [],
+                      },
+                    })
+                  }
+                  placeholder="Head Teaching Assistant, CS 162 Operating Systems (2022)"
+                  className="w-full rounded-md border border-slate-200 px-3 py-1.5 text-xs focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label htmlFor="academic-grants" className="block text-xs font-medium text-slate-700 mb-1">
+                  Grants &amp; Awards (one per line)
+                </label>
+                <textarea
+                  id="academic-grants"
+                  rows={2}
+                  value={(resume.academicExtras?.grantsAwards ?? []).join('\n')}
+                  onChange={(e) =>
+                    patchResume({
+                      academicExtras: {
+                        researchInterests: resume.academicExtras?.researchInterests ?? '',
+                        publications: resume.academicExtras?.publications ?? [],
+                        teachingExperience: resume.academicExtras?.teachingExperience ?? [],
+                        grantsAwards: e.target.value.split('\n'),
+                      },
+                    })
+                  }
+                  placeholder="NSF Graduate Research Fellowship (2023)"
+                  className="w-full rounded-md border border-slate-200 px-3 py-1.5 text-xs focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+            </div>
           </div>
         </div>
       )}

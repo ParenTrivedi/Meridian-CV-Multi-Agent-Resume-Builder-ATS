@@ -1,0 +1,289 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidMapList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is map);
+    }
+
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'masterResumeId', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && (!data.keys().hasAny(['displayName']) || (data.displayName is string && data.displayName.size() <= 160))
+        && (!data.keys().hasAny(['masterResumeId']) || (data.masterResumeId is string && data.masterResumeId.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResumeRecord(data, userId, resumeId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'profileTitle', 'isMaster', 'template', 'accentColor',
+          'contact', 'summary', 'experience', 'projects', 'education', 'skills',
+          'certifications', 'targetJob', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'profileTitle', 'isMaster', 'derivedFromMasterId', 'syncedAt',
+          'template', 'accentColor', 'language', 'sectionOrder', 'contact', 'summary',
+          'experience', 'projects', 'education', 'skills', 'certifications', 'targetJob',
+          'agentReport', 'coverLetter', 'academicExtras', 'sourceFileMeta', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == resumeId
+        && isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.profileTitle is string && data.profileTitle.size() <= 200
+        && data.isMaster is bool
+        && (!data.keys().hasAny(['derivedFromMasterId']) || (data.derivedFromMasterId is string && data.derivedFromMasterId.size() <= 128))
+        && (!data.keys().hasAny(['syncedAt']) || (data.syncedAt is string && data.syncedAt.size() <= 64))
+        && data.template in ['executive', 'modern', 'compact', 'harvard', 'academic']
+        && data.accentColor in ['cobalt', 'slate', 'emerald']
+        && (!data.keys().hasAny(['language']) || data.language in ['en', 'es', 'fr', 'de', 'pt'])
+        && (!data.keys().hasAny(['sectionOrder']) || data.sectionOrder in ['skills-first', 'experience-first', 'education-first'])
+        && data.contact is map
+        && data.summary is string && data.summary.size() <= 5000
+        && isValidMapList(data.experience, 40)
+        && isValidMapList(data.projects, 40)
+        && isValidMapList(data.education, 20)
+        && isValidMapList(data.skills, 30)
+        && isValidStringList(data.certifications, 40)
+        && data.targetJob is map
+        && (!data.keys().hasAny(['agentReport']) || data.agentReport is map)
+        && (!data.keys().hasAny(['coverLetter']) || data.coverLetter is map)
+        && (!data.keys().hasAny(['academicExtras']) || data.academicExtras is map)
+        && (!data.keys().hasAny(['sourceFileMeta']) || data.sourceFileMeta is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResumeVersion(data, userId, resumeId, versionId) {
+      return data.keys().hasAll(['id', 'ownerId', 'resumeId', 'label', 'trigger', 'snapshot', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'resumeId', 'label', 'trigger', 'atsScore', 'snapshot', 'createdAt'])
+        && isValidId(data.id) && data.id == versionId
+        && isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid
+        && isValidId(data.resumeId) && data.resumeId == resumeId
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 200
+        && data.trigger in ['manual', 'ai-rewrite', 'master-sync', 'pre-restore', 'import']
+        && (!data.keys().hasAny(['atsScore']) || (data.atsScore is number && data.atsScore >= 0 && data.atsScore <= 100))
+        && data.snapshot is map
+        && data.createdAt is timestamp;
+    }
+
+    function isValidJobApplication(data, userId, applicationId) {
+      return data.keys().hasAll(['id', 'ownerId', 'jobTitle', 'company', 'status', 'matchScore', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'jobId', 'jobTitle', 'company', 'location', 'salaryRange',
+          'status', 'matchScore', 'appliedDate', 'followUpDate', 'reminderNote',
+          'reminderCompleted', 'recruiterName', 'recruiterEmail', 'recruiterLinkedin',
+          'attachedResumeId', 'attachedResumeTitle', 'attachedVersionId', 'attachedVersionLabel',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == applicationId
+        && isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid
+        && (!data.keys().hasAny(['jobId']) || (data.jobId is string && data.jobId.size() <= 128))
+        && data.jobTitle is string && data.jobTitle.size() >= 1 && data.jobTitle.size() <= 200
+        && data.company is string && data.company.size() >= 1 && data.company.size() <= 200
+        && (!data.keys().hasAny(['location']) || (data.location is string && data.location.size() <= 160))
+        && (!data.keys().hasAny(['salaryRange']) || (data.salaryRange is string && data.salaryRange.size() <= 120))
+        && data.status in ['Saved', 'Applied', 'Shortlisted', 'Interview', 'Offered', 'Rejected']
+        && data.matchScore is number && data.matchScore >= 0 && data.matchScore <= 100
+        && (!data.keys().hasAny(['appliedDate']) || (data.appliedDate is string && data.appliedDate.size() <= 40))
+        && (!data.keys().hasAny(['followUpDate']) || (data.followUpDate is string && data.followUpDate.size() <= 40))
+        && (!data.keys().hasAny(['reminderNote']) || (data.reminderNote is string && data.reminderNote.size() <= 500))
+        && (!data.keys().hasAny(['reminderCompleted']) || data.reminderCompleted is bool)
+        && (!data.keys().hasAny(['recruiterName']) || (data.recruiterName is string && data.recruiterName.size() <= 160))
+        && (!data.keys().hasAny(['recruiterEmail']) || (data.recruiterEmail is string && data.recruiterEmail.size() <= 254))
+        && (!data.keys().hasAny(['recruiterLinkedin']) || (data.recruiterLinkedin is string && data.recruiterLinkedin.size() <= 300))
+        && (!data.keys().hasAny(['attachedResumeId']) || (data.attachedResumeId is string && data.attachedResumeId.size() <= 128))
+        && (!data.keys().hasAny(['attachedResumeTitle']) || (data.attachedResumeTitle is string && data.attachedResumeTitle.size() <= 200))
+        && (!data.keys().hasAny(['attachedVersionId']) || (data.attachedVersionId is string && data.attachedVersionId.size() <= 128))
+        && (!data.keys().hasAny(['attachedVersionLabel']) || (data.attachedVersionLabel is string && data.attachedVersionLabel.size() <= 200))
+        && (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 4000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomJob(data, userId, jobId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'company', 'workMode', 'description',
+          'requiredSkills', 'preferredSkills', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'company', 'location', 'workMode', 'salaryRange',
+          'experienceLevel', 'postedAt', 'sourceUrl', 'description',
+          'requiredSkills', 'preferredSkills', 'createdAt'
+        ])
+        && isValidId(data.id) && data.id == jobId
+        && isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.company is string && data.company.size() >= 1 && data.company.size() <= 200
+        && (!data.keys().hasAny(['location']) || (data.location is string && data.location.size() <= 160))
+        && data.workMode in ['Remote', 'Hybrid', 'On-site']
+        && (!data.keys().hasAny(['salaryRange']) || (data.salaryRange is string && data.salaryRange.size() <= 120))
+        && (!data.keys().hasAny(['experienceLevel']) || (data.experienceLevel is string && data.experienceLevel.size() <= 80))
+        && (!data.keys().hasAny(['postedAt']) || (data.postedAt is string && data.postedAt.size() <= 80))
+        && (!data.keys().hasAny(['sourceUrl']) || (data.sourceUrl is string && data.sourceUrl.size() <= 500))
+        && data.description is string && data.description.size() <= 20000
+        && isValidStringList(data.requiredSkills, 60)
+        && isValidStringList(data.preferredSkills, 60)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCareerPlan(data, userId, planId) {
+      return data.keys().hasAll(['id', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'resumeId', 'interviewPrep', 'linkedinOptimization',
+          'portfolio', 'skillRoadmap', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == planId
+        && isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid
+        && (!data.keys().hasAny(['resumeId']) || (data.resumeId is string && data.resumeId.size() <= 128))
+        && (!data.keys().hasAny(['interviewPrep']) || data.interviewPrep is map)
+        && (!data.keys().hasAny(['linkedinOptimization']) || data.linkedinOptimization is map)
+        && (!data.keys().hasAny(['portfolio']) || data.portfolio is map)
+        && (!data.keys().hasAny(['skillRoadmap']) || data.skillRoadmap is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'masterResumeId', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /resumes/{resumeId} {
+        allow get: if isValidId(userId) && isValidId(resumeId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(resumeId) && isOwner(userId)
+          && isValidResumeRecord(incoming(), userId, resumeId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(resumeId) && isOwner(userId)
+          && isValidResumeRecord(incoming(), userId, resumeId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'profileTitle', 'isMaster', 'derivedFromMasterId', 'syncedAt',
+            'template', 'accentColor', 'language', 'sectionOrder',
+            'contact', 'summary', 'experience', 'projects', 'education',
+            'skills', 'certifications', 'targetJob', 'agentReport',
+            'coverLetter', 'academicExtras', 'sourceFileMeta', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(resumeId) && isOwner(userId);
+
+        match /versions/{versionId} {
+          allow get: if isValidId(userId) && isValidId(resumeId) && isValidId(versionId) && isOwner(userId)
+            && get(/databases/$(database)/documents/users/$(userId)/resumes/$(resumeId)).data.ownerId == request.auth.uid;
+          allow list: if isOwner(userId)
+            && existing().ownerId == request.auth.uid
+            && get(/databases/$(database)/documents/users/$(userId)/resumes/$(resumeId)).data.ownerId == request.auth.uid;
+          allow create: if isValidId(userId) && isValidId(resumeId) && isValidId(versionId) && isOwner(userId)
+            && isValidResumeVersion(incoming(), userId, resumeId, versionId)
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/resumes/$(resumeId))
+            && get(/databases/$(database)/documents/users/$(userId)/resumes/$(resumeId)).data.ownerId == request.auth.uid;
+          allow update: if false;
+          allow delete: if isValidId(userId) && isValidId(resumeId) && isValidId(versionId) && isOwner(userId)
+            && get(/databases/$(database)/documents/users/$(userId)/resumes/$(resumeId)).data.ownerId == request.auth.uid;
+        }
+      }
+
+      match /applications/{applicationId} {
+        allow get: if isValidId(userId) && isValidId(applicationId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(applicationId) && isOwner(userId)
+          && isValidJobApplication(incoming(), userId, applicationId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(applicationId) && isOwner(userId)
+          && isValidJobApplication(incoming(), userId, applicationId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'matchScore', 'appliedDate', 'followUpDate', 'reminderNote',
+            'reminderCompleted', 'recruiterName', 'recruiterEmail', 'recruiterLinkedin',
+            'attachedResumeId', 'attachedResumeTitle', 'attachedVersionId',
+            'attachedVersionLabel', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(applicationId) && isOwner(userId);
+      }
+
+      match /customJobs/{jobId} {
+        allow get: if isValidId(userId) && isValidId(jobId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(jobId) && isOwner(userId)
+          && isValidCustomJob(incoming(), userId, jobId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(jobId) && isOwner(userId);
+      }
+
+      match /careerPlans/{planId} {
+        allow get: if isValidId(userId) && isValidId(planId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(planId) && isOwner(userId)
+          && isValidCareerPlan(incoming(), userId, planId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(planId) && isOwner(userId)
+          && isValidCareerPlan(incoming(), userId, planId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'resumeId', 'interviewPrep', 'linkedinOptimization',
+            'portfolio', 'skillRoadmap', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(planId) && isOwner(userId);
+      }
+    }
+  }
+}

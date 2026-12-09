@@ -1,0 +1,162 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private user workspace metadata for authenticated candidate.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 160 },
+        "masterResumeId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "ResumeRecord": {
+      "title": "ResumeRecord",
+      "description": "Master or tailored resume document stored as structured native maps and lists.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileTitle": { "type": "string", "maxLength": 200 },
+        "isMaster": { "type": "boolean" },
+        "derivedFromMasterId": { "type": "string", "maxLength": 128 },
+        "syncedAt": { "type": "string", "maxLength": 64 },
+        "template": { "type": "string", "enum": ["executive", "modern", "compact", "harvard", "academic"] },
+        "accentColor": { "type": "string", "enum": ["cobalt", "slate", "emerald"] },
+        "language": { "type": "string", "enum": ["en", "es", "fr", "de", "pt"] },
+        "sectionOrder": { "type": "string", "enum": ["skills-first", "experience-first", "education-first"] },
+        "contact": { "type": "object" },
+        "summary": { "type": "string", "maxLength": 5000 },
+        "experience": { "type": "array" },
+        "projects": { "type": "array" },
+        "education": { "type": "array" },
+        "skills": { "type": "array" },
+        "certifications": { "type": "array" },
+        "targetJob": { "type": "object" },
+        "agentReport": { "type": "object" },
+        "coverLetter": { "type": "object" },
+        "academicExtras": { "type": "object" },
+        "sourceFileMeta": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "profileTitle", "isMaster", "template", "accentColor", "contact", "summary", "experience", "projects", "education", "skills", "certifications", "targetJob", "createdAt", "updatedAt"]
+    },
+    "ResumeVersion": {
+      "title": "ResumeVersion",
+      "description": "Immutable snapshot of a resume at a point in time for timeline diffing and restore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "resumeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "trigger": { "type": "string", "enum": ["manual", "ai-rewrite", "master-sync", "pre-restore", "import"] },
+        "atsScore": { "type": "number" },
+        "snapshot": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "resumeId", "label", "trigger", "snapshot", "createdAt"]
+    },
+    "JobApplication": {
+      "title": "JobApplication",
+      "description": "Tracked job application with status pipeline, recruiter contacts, attached resume version, and follow-up reminders.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobId": { "type": "string", "maxLength": 128 },
+        "jobTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "company": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "location": { "type": "string", "maxLength": 160 },
+        "salaryRange": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Saved", "Applied", "Shortlisted", "Interview", "Offered", "Rejected"] },
+        "matchScore": { "type": "number" },
+        "appliedDate": { "type": "string", "maxLength": 40 },
+        "followUpDate": { "type": "string", "maxLength": 40 },
+        "reminderNote": { "type": "string", "maxLength": 500 },
+        "reminderCompleted": { "type": "boolean" },
+        "recruiterName": { "type": "string", "maxLength": 160 },
+        "recruiterEmail": { "type": "string", "maxLength": 254 },
+        "recruiterLinkedin": { "type": "string", "maxLength": 300 },
+        "attachedResumeId": { "type": "string", "maxLength": 128 },
+        "attachedResumeTitle": { "type": "string", "maxLength": 200 },
+        "attachedVersionId": { "type": "string", "maxLength": 128 },
+        "attachedVersionLabel": { "type": "string", "maxLength": 200 },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "jobTitle", "company", "status", "matchScore", "createdAt", "updatedAt"]
+    },
+    "CustomJob": {
+      "title": "CustomJob",
+      "description": "User-imported or saved live job listing.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "company": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "location": { "type": "string", "maxLength": 160 },
+        "workMode": { "type": "string", "enum": ["Remote", "Hybrid", "On-site"] },
+        "salaryRange": { "type": "string", "maxLength": 120 },
+        "experienceLevel": { "type": "string", "maxLength": 80 },
+        "postedAt": { "type": "string", "maxLength": 80 },
+        "sourceUrl": { "type": "string", "maxLength": 500 },
+        "description": { "type": "string", "maxLength": 20000 },
+        "requiredSkills": { "type": "array" },
+        "preferredSkills": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "company", "workMode", "description", "requiredSkills", "preferredSkills", "createdAt"]
+    },
+    "CareerPlan": {
+      "title": "CareerPlan",
+      "description": "Saved Career Development artifacts (Interview Prep, LinkedIn Optimization, Portfolio HTML, Skill Roadmap).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "resumeId": { "type": "string", "maxLength": 128 },
+        "interviewPrep": { "type": "object" },
+        "linkedinOptimization": { "type": "object" },
+        "portfolio": { "type": "object" },
+        "skillRoadmap": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Authenticated user account metadata."
+    },
+    "/users/{userId}/resumes/{resumeId}": {
+      "schema": { "$ref": "#/entities/ResumeRecord" },
+      "description": "User-owned Master and tailored resume documents."
+    },
+    "/users/{userId}/resumes/{resumeId}/versions/{versionId}": {
+      "schema": { "$ref": "#/entities/ResumeVersion" },
+      "description": "Immutable version snapshots of a resume document."
+    },
+    "/users/{userId}/applications/{applicationId}": {
+      "schema": { "$ref": "#/entities/JobApplication" },
+      "description": "Tracked job applications with pipeline status and reminders."
+    },
+    "/users/{userId}/customJobs/{jobId}": {
+      "schema": { "$ref": "#/entities/CustomJob" },
+      "description": "Saved custom and live-searched job listings."
+    },
+    "/users/{userId}/careerPlans/{planId}": {
+      "schema": { "$ref": "#/entities/CareerPlan" },
+      "description": "Generated interview prep, LinkedIn optimization, portfolio, and skill development plans."
+    }
+  }
+}
